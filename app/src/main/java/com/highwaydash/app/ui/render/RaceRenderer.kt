@@ -17,12 +17,16 @@ import androidx.compose.ui.unit.sp
 import com.highwaydash.app.game.BodyStyle
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.RaceSim
+import com.highwaydash.app.game.SceneProjection
+import com.highwaydash.app.game.TrafficKind
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.route.RoadClass
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -269,10 +273,11 @@ fun DrawScope.drawRaceScene(
 
         drawSigns(sim, cam, textMeasurer)
 
-        // ---- 아이템
+        // ---- 아이템 (item.lateral을 더해야 도로 위 실제 횡위치에 그려진다)
         for (item in sim.items) {
-            val (lat, z) = rel(item.s)
+            val (centerLat, z) = rel(item.s)
             if (z < 4.0 || z > 420.0) continue
+            val lat = SceneProjection.itemLat(centerLat, item.lateral)
             val cx = cam.sx(lat, z)
             val cy = cam.gy(z)
             val r = max(2.4f, 1.1f * cam.scale(z))
@@ -304,12 +309,14 @@ fun DrawScope.drawRaceScene(
 
         // ---- 교통 차량 (먼 것부터)
         for (car in sim.traffic.sortedByDescending { it.s }) {
-            val (lat, z) = rel(car.s)
-            if (z < 3.0 || z > 620.0) continue
+            val (centerLat, z) = rel(car.s)
+            // 차체 앞부분이 아직 시야 안이면 그린다(중심 거리로 잘라 긴 화물차가 사라지지 않게).
+            if (z + car.kind.lengthM / 2.0 < NEAR_CLIP_Z || z > 620.0) continue
+            val carLat = SceneProjection.trafficLat(sim, centerLat, car.laneF)
             val color = trafficColors[car.colorSeed % trafficColors.size]
             drawVehicle(
                 cam = cam,
-                lat = lat,
+                lat = carLat,
                 z = z,
                 length = car.kind.lengthM,
                 width = car.kind.widthM,
@@ -318,6 +325,7 @@ fun DrawScope.drawRaceScene(
                 blinker = car.blinkerOn,
                 isPlayer = false,
                 invuln = 0.0,
+                trafficKind = car.kind,
             )
         }
 
@@ -419,6 +427,125 @@ private fun DrawScope.drawSigns(sim: RaceSim, cam: RaceCamera, textMeasurer: Tex
     }
 }
 
+// ======================================================================
+//  차량 그래픽 — 뒤에서 본 입체 실루엣
+// ======================================================================
+
+/** 카메라 앞 최소 거리. 이보다 가까운 부분은 잘라 그린다(투영 발산 방지). */
+private const val NEAR_CLIP_Z = 2.5
+
+private fun Color.lighten(f: Float): Color = Color(
+    red = red + (1f - red) * f,
+    green = green + (1f - green) * f,
+    blue = blue + (1f - blue) * f,
+    alpha = alpha,
+)
+
+/** 꼭짓점을 둥글게 깎은 다각형을 Path에 추가한다(화면 좌표 기준). */
+private fun Path.roundedPolygon(pts: List<Offset>, radius: Float) {
+    val n = pts.size
+    if (n < 3) return
+    val inX = FloatArray(n)
+    val inY = FloatArray(n)
+    val outX = FloatArray(n)
+    val outY = FloatArray(n)
+    for (i in 0 until n) {
+        val cx = pts[i].x
+        val cy = pts[i].y
+        val p0 = pts[(i - 1 + n) % n]
+        val p2 = pts[(i + 1) % n]
+        val ix = p0.x - cx
+        val iy = p0.y - cy
+        val ox = p2.x - cx
+        val oy = p2.y - cy
+        val il = sqrt(ix * ix + iy * iy)
+        val ol = sqrt(ox * ox + oy * oy)
+        val rr = min(radius, min(il, ol) * 0.45f)
+        if (il > 1e-4f) {
+            inX[i] = cx + ix / il * rr
+            inY[i] = cy + iy / il * rr
+        } else {
+            inX[i] = cx
+            inY[i] = cy
+        }
+        if (ol > 1e-4f) {
+            outX[i] = cx + ox / ol * rr
+            outY[i] = cy + oy / ol * rr
+        } else {
+            outX[i] = cx
+            outY[i] = cy
+        }
+    }
+    moveTo(outX[0], outY[0])
+    for (i in 1..n) {
+        val j = i % n
+        lineTo(inX[j], inY[j])
+        quadraticBezierTo(pts[j].x, pts[j].y, outX[j], outY[j])
+    }
+    close()
+}
+
+/** 화면 좌표 사각형(모서리 둥글게). */
+private fun DrawScope.faceRect(x0: Float, x1: Float, y0: Float, y1: Float, radius: Float, color: Color) {
+    val ax = min(x0, x1)
+    val bx = max(x0, x1)
+    val ay = min(y0, y1)
+    val by = max(y0, y1)
+    val p = Path()
+    p.roundedPolygon(
+        listOf(Offset(ax, ay), Offset(bx, ay), Offset(bx, by), Offset(ax, by)),
+        radius,
+    )
+    drawPath(p, color)
+}
+
+/** 화면 좌표 사각형(세로 그라데이션). */
+private fun DrawScope.faceRectGradient(
+    x0: Float,
+    x1: Float,
+    y0: Float,
+    y1: Float,
+    radius: Float,
+    top: Color,
+    bottom: Color,
+) {
+    val ax = min(x0, x1)
+    val bx = max(x0, x1)
+    val ay = min(y0, y1)
+    val by = max(y0, y1)
+    val p = Path()
+    p.roundedPolygon(
+        listOf(Offset(ax, ay), Offset(bx, ay), Offset(bx, by), Offset(ax, by)),
+        radius,
+    )
+    drawPath(p, Brush.verticalGradient(listOf(top, bottom), startY = ay, endY = by))
+}
+
+/** 승용차 계열 실루엣 파라미터(미터 단위). */
+private data class PassengerShape(
+    val deckH: Double,      // 벨트라인(차체 상면) 높이
+    val roofH: Double,      // 지붕 높이
+    val cabinRear: Double,  // 뒤끝에서 캐빈 시작까지 (길이 대비 비율)
+    val cabinFront: Double, // 앞끝에서 캐빈 끝까지 (길이 대비 비율)
+    val cabinHalf: Double,  // 캐빈 밑폭 / 차체 폭 비율
+    val roofTaper: Double,  // 지붕 폭 / 캐빈 밑폭 비율
+    val tailBar: Boolean,   // 풀폭 LED 리어램프 바
+    val spoiler: Int,       // 0 없음, 1 리핑, 2 덕테일
+    val dualExhaust: Boolean,
+    val roofRail: Boolean,
+)
+
+private fun passengerShape(bodyStyle: BodyStyle?, kind: TrafficKind?): PassengerShape = when {
+    kind == TrafficKind.VAN -> PassengerShape(1.24, 2.04, 0.03, 0.12, 0.90, 0.95, false, 0, false, false)
+    kind == TrafficKind.SUV -> PassengerShape(1.16, 1.82, 0.02, 0.22, 0.88, 0.93, false, 0, false, true)
+    kind == TrafficKind.SEDAN -> PassengerShape(1.00, 1.44, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
+    bodyStyle == BodyStyle.SUV -> PassengerShape(1.16, 1.86, 0.02, 0.20, 0.88, 0.93, false, 0, false, true)
+    bodyStyle == BodyStyle.COUPE -> PassengerShape(0.92, 1.24, 0.08, 0.26, 0.80, 0.86, true, 1, true, false)
+    bodyStyle == BodyStyle.MUSCLE -> PassengerShape(1.00, 1.30, 0.14, 0.28, 0.78, 0.84, true, 2, true, false)
+    bodyStyle == BodyStyle.HATCH -> PassengerShape(1.04, 1.52, 0.04, 0.18, 0.86, 0.88, false, 0, false, false)
+    else -> PassengerShape(1.00, 1.44, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
+}
+
 private fun DrawScope.drawVehicle(
     cam: RaceCamera,
     lat: Double,
@@ -431,114 +558,789 @@ private fun DrawScope.drawVehicle(
     isPlayer: Boolean,
     invuln: Double,
     bodyStyle: BodyStyle? = null,
+    trafficKind: TrafficKind? = null,
 ) {
-    val zf = z + length / 2.0
-    val zr = z - length / 2.0
-    if (zr < 2.5) return
+    val zFront = z + length / 2.0
+    if (zFront < NEAR_CLIP_Z) return
+    val zf = zFront
+    // 차체 앞부분이 시야 안이면 뒤쪽만 잘라 계속 그린다(긴 화물차·버스가 갑자기 사라지지 않게).
+    val zr = max(z - length / 2.0, NEAR_CLIP_Z)
+    if (zf - zr < 0.05) return
+
+    when (trafficKind) {
+        TrafficKind.TRUCK -> drawTruck(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
+        TrafficKind.BUS -> drawBus(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
+        else -> drawPassenger(
+            cam, lat, zr, zf, length, width, body, roof,
+            passengerShape(bodyStyle, trafficKind), blinker, isPlayer, invuln,
+        )
+    }
+}
+
+/** 승용차·쿠페·머슬카·SUV·밴 공통 실루엣. */
+private fun DrawScope.drawPassenger(
+    cam: RaceCamera,
+    lat: Double,
+    zr: Double,
+    zf: Double,
+    length: Double,
+    width: Double,
+    body: Color,
+    roofColor: Color,
+    shape: PassengerShape,
+    blinker: Boolean,
+    isPlayer: Boolean,
+    invuln: Double,
+) {
     val l = lat - width / 2.0
     val r = lat + width / 2.0
-    val hCar = if (bodyStyle == BodyStyle.SUV) 1.55 else if (bodyStyle == BodyStyle.MUSCLE) 1.28 else 1.32
+    val deck = shape.deckH
+    val roofH = shape.roofH
 
-    fun topY(zz: Double): Float = cam.gy(zz) - (hCar * cam.focal / zz).toFloat()
+    fun px(v: Double, zz: Double): Float = cam.sx(v, zz)
+    fun py(zz: Double, h: Double): Float = cam.gy(zz) - (h * cam.focal / zz).toFloat()
+    fun mpx(zz: Double, m: Double): Float = (m * cam.focal / zz).toFloat()
 
-    // 그림자
-    val shadow = Path().apply {
-        moveTo(cam.sx(l - 0.16, zr - 0.3), cam.gy(zr - 0.3))
-        lineTo(cam.sx(r + 0.16, zr - 0.3), cam.gy(zr - 0.3))
-        lineTo(cam.sx(r + 0.16, zf + 0.3), cam.gy(zf + 0.3))
-        lineTo(cam.sx(l - 0.16, zf + 0.3), cam.gy(zf + 0.3))
-        close()
-    }
-    drawPath(shadow, Color.Black.copy(alpha = 0.26f))
+    val yBot = cam.gy(zr)
+    val yDeck = py(zr, deck)
+    val detail = px(r, zr) - px(l, zr) > 15f
 
-    // 옆면
-    val leftSide = Path().apply {
-        moveTo(cam.sx(l, zr), topY(zr))
-        lineTo(cam.sx(l, zr), cam.gy(zr))
-        lineTo(cam.sx(l, zf), cam.gy(zf))
-        lineTo(cam.sx(l, zf), topY(zf))
-        close()
-    }
-    val rightSide = Path().apply {
-        moveTo(cam.sx(r, zr), topY(zr))
-        lineTo(cam.sx(r, zr), cam.gy(zr))
-        lineTo(cam.sx(r, zf), cam.gy(zf))
-        lineTo(cam.sx(r, zf), topY(zf))
-        close()
-    }
-    drawPath(leftSide, body.darken(0.42f))
-    drawPath(rightSide, body.darken(0.42f))
+    // ---- 그림자
+    val shNear = max(zr - 0.5, 1.2)
+    val shadow = Path()
+    shadow.roundedPolygon(
+        listOf(
+            Offset(px(l - 0.30, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.30, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.30, zf + 0.2), cam.gy(zf + 0.2)),
+            Offset(px(l - 0.30, zf + 0.2), cam.gy(zf + 0.2)),
+        ),
+        mpx(zr, 0.30),
+    )
+    drawPath(shadow, Color.Black.copy(alpha = 0.24f))
 
-    // 상면
-    val top = Path().apply {
-        moveTo(cam.sx(l, zr), topY(zr))
-        lineTo(cam.sx(r, zr), topY(zr))
-        lineTo(cam.sx(r, zf), topY(zf))
-        lineTo(cam.sx(l, zf), topY(zf))
-        close()
-    }
-    drawPath(top, body)
-
-    // 후면 패널
-    val rear = Path().apply {
-        moveTo(cam.sx(l, zr), topY(zr))
-        lineTo(cam.sx(r, zr), topY(zr))
-        lineTo(cam.sx(r, zr), cam.gy(zr))
-        lineTo(cam.sx(l, zr), cam.gy(zr))
-        close()
-    }
-    drawPath(rear, body.darken(0.26f))
-
-    // 캐빈(지붕)
-    val cabHalf = width * if (bodyStyle == BodyStyle.SUV) 0.36 else 0.32
-    val czf = zf - length * if (bodyStyle == BodyStyle.SUV) 0.18 else 0.24
-    val czr = zr + length * 0.20
-    val cabin = Path().apply {
-        moveTo(cam.sx(lat - cabHalf, czr), topY(czr) - 2f)
-        lineTo(cam.sx(lat + cabHalf, czr), topY(czr) - 2f)
-        lineTo(cam.sx(lat + cabHalf, czf), topY(czf) - 2f)
-        lineTo(cam.sx(lat - cabHalf, czf), topY(czf) - 2f)
-        close()
-    }
-    drawPath(cabin, roof)
-
-    // 뒷유리
-    val glass = Path().apply {
-        moveTo(cam.sx(lat - cabHalf + 0.05, czr + 0.04), topY(czr) - 2f)
-        lineTo(cam.sx(lat + cabHalf - 0.05, czr + 0.04), topY(czr) - 2f)
-        lineTo(cam.sx(lat + cabHalf - 0.05, czr + length * 0.15), topY(czr) - 2f)
-        lineTo(cam.sx(lat - cabHalf + 0.05, czr + length * 0.15), topY(czr) - 2f)
-        close()
-    }
-    drawPath(glass, Color(0xFF111C2E).copy(alpha = 0.92f))
-
-    // 후미등 + 번호판
-    val rearTop = topY(zr)
-    val rearBottom = cam.gy(zr)
-    val lampH = (rearBottom - rearTop) * 0.16f
-    val lampY = rearTop + (rearBottom - rearTop) * 0.5f
-    val lampW = (cam.sx(l + 0.75, zr) - cam.sx(l, zr)).coerceAtLeast(3f)
-    drawRect(Color(0xFFEF4444).copy(alpha = 0.95f), Offset(cam.sx(l + 0.24, zr), lampY), Size(lampW, lampH))
-    drawRect(Color(0xFFEF4444).copy(alpha = 0.95f), Offset(cam.sx(r - 0.24, zr) - lampW, lampY), Size(lampW, lampH))
-    val plateW = (cam.sx(0.35, zr) - cam.sx(-0.35, zr)).coerceAtLeast(4f)
-    drawRect(
-        Color(0xFFE2E8F0).copy(alpha = 0.85f),
-        Offset(cam.sx(-0.3, zr), rearTop + (rearBottom - rearTop) * 0.68f),
-        Size(plateW, ((rearBottom - rearTop) * 0.10f).coerceAtLeast(1.5f)),
+    // ---- 차체 후면(둥근 모서리 + 세로 음영)
+    val rear = Path()
+    rear.roundedPolygon(
+        listOf(Offset(px(l, zr), yDeck), Offset(px(r, zr), yDeck), Offset(px(r, zr), yBot), Offset(px(l, zr), yBot)),
+        mpx(zr, 0.21),
+    )
+    drawPath(
+        rear,
+        Brush.verticalGradient(
+            colors = listOf(body.lighten(0.16f), body, body.darken(0.36f)),
+            startY = yDeck,
+            endY = yBot,
+        ),
     )
 
-    if (blinker) {
-        val on = (System.nanoTime() / 200_000_000L) % 2L == 0L
-        if (on) {
-            val c = Color(0xFFFFB020)
-            val rad = (0.22f * cam.scale(z)).coerceAtLeast(1.6f)
-            drawCircle(c, rad, Offset(cam.sx(l + 0.2, zr), rearTop + (rearBottom - rearTop) * 0.22f))
-            drawCircle(c, rad, Offset(cam.sx(r - 0.2, zr), rearTop + (rearBottom - rearTop) * 0.22f))
+    // ---- 범퍼(하단 어두운 밴드) + 트렁크 리드 라인
+    val bumperH = deck * 0.27
+    faceRect(
+        px(l + 0.03, zr), px(r - 0.03, zr),
+        py(zr, bumperH), yBot,
+        mpx(zr, 0.15), body.darken(0.50f).copy(alpha = 0.55f),
+    )
+    if (detail) {
+        drawLine(
+            body.darken(0.45f).copy(alpha = 0.45f),
+            Offset(px(l + 0.05, zr), py(zr, deck * 0.60)),
+            Offset(px(r - 0.05, zr), py(zr, deck * 0.60)),
+            max(1f, mpx(zr, 0.02)),
+        )
+    }
+
+    // ---- 뒷바퀴(둥근 타이어 + 휠) + 펜더 아치
+    val arch = body.darken(0.55f)
+    for (side in intArrayOf(-1, 1)) {
+        val cx = lat + side * (width / 2.0 - 0.14)
+        val wx = mpx(zr, 0.17)
+        val tyreTop = py(zr, 0.70)
+        drawOval(
+            Color(0xFF0C1015),
+            Offset(px(cx, zr) - wx, tyreTop),
+            Size(wx * 2f, (yBot - tyreTop).coerceAtLeast(1f)),
+        )
+        if (detail) {
+            val hx = wx * 0.50f
+            drawOval(
+                Color(0xFF98A3B2).copy(alpha = 0.45f),
+                Offset(px(cx, zr) - hx, tyreTop + (yBot - tyreTop) * 0.28f),
+                Size(hx * 2f, (yBot - tyreTop) * 0.36f),
+            )
+        }
+        val archPath = Path()
+        archPath.moveTo(px(cx - 0.32, zr), py(zr, 0.72))
+        archPath.quadraticBezierTo(px(cx, zr), py(zr, 1.02), px(cx + 0.32, zr), py(zr, 0.72))
+        drawPath(archPath, arch.copy(alpha = 0.85f), style = Stroke(width = max(1f, mpx(zr, 0.045))))
+    }
+
+    // ---- 상면(데크)
+    val deckPath = Path()
+    deckPath.roundedPolygon(
+        listOf(
+            Offset(px(l, zr), yDeck),
+            Offset(px(r, zr), yDeck),
+            Offset(px(r, zf), py(zf, deck)),
+            Offset(px(l, zf), py(zf, deck)),
+        ),
+        mpx(zr, 0.16),
+    )
+    drawPath(
+        deckPath,
+        Brush.linearGradient(
+            colors = listOf(body.lighten(0.32f), body.lighten(0.08f)),
+            start = Offset(px(lat, zr), yDeck),
+            end = Offset(px(lat, zf), py(zf, deck)),
+        ),
+    )
+    if (detail) {
+        val hl = max(1f, mpx(zr, 0.035))
+        drawLine(Color.White.copy(alpha = 0.24f), Offset(px(l, zr), yDeck), Offset(px(l, zf), py(zf, deck)), hl)
+        drawLine(Color.White.copy(alpha = 0.16f), Offset(px(r, zr), yDeck), Offset(px(r, zf), py(zf, deck)), hl)
+    }
+
+    // ---- 캐빈(기둥) + 뒷유리 + 지붕
+    val czr = zr + length * shape.cabinRear
+    val czf = zf - length * shape.cabinFront
+    val halfCab = width / 2.0 * shape.cabinHalf
+    val halfRoof = halfCab * shape.roofTaper
+    val roofRear = czr + (czf - czr) * 0.36
+
+    val cab = Path()
+    cab.roundedPolygon(
+        listOf(
+            Offset(px(lat - halfCab, czr), py(czr, deck)),
+            Offset(px(lat - halfRoof, roofRear), py(roofRear, roofH)),
+            Offset(px(lat + halfRoof, roofRear), py(roofRear, roofH)),
+            Offset(px(lat + halfCab, czr), py(czr, deck)),
+        ),
+        mpx(czr, 0.16),
+    )
+    drawPath(
+        cab,
+        Brush.verticalGradient(
+            colors = listOf(body.lighten(0.12f), body.darken(0.22f)),
+            startY = py(roofRear, roofH),
+            endY = py(czr, deck),
+        ),
+    )
+
+    val gi = 0.095
+    val glassLowZ = czr + 0.04
+    val glass = Path()
+    glass.roundedPolygon(
+        listOf(
+            Offset(px(lat - halfCab + gi, glassLowZ), py(glassLowZ, deck + 0.03)),
+            Offset(px(lat - halfRoof + gi * 0.85, roofRear - 0.02), py(roofRear, roofH - 0.03)),
+            Offset(px(lat + halfRoof - gi * 0.85, roofRear - 0.02), py(roofRear, roofH - 0.03)),
+            Offset(px(lat + halfCab - gi, glassLowZ), py(glassLowZ, deck + 0.03)),
+        ),
+        mpx(czr, 0.09),
+    )
+    drawPath(
+        glass,
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF2A435F), Color(0xFF070D17)),
+            start = Offset(px(lat, roofRear), py(roofRear, roofH)),
+            end = Offset(px(lat, glassLowZ), py(glassLowZ, deck)),
+        ),
+    )
+    if (detail) {
+        val zA = roofRear + (czr - roofRear) * 0.18
+        val zB = roofRear + (czr - roofRear) * 0.46
+        val streak = Path()
+        streak.moveTo(px(lat - halfRoof * 0.62, zA), py(zA, roofH - 0.16))
+        streak.lineTo(px(lat + halfRoof * 0.18, zA), py(zA, roofH - 0.16))
+        streak.lineTo(px(lat + halfRoof * 0.02, zB), py(zB, deck + 0.34))
+        streak.lineTo(px(lat - halfRoof * 0.80, zB), py(zB, deck + 0.34))
+        streak.close()
+        drawPath(streak, Color.White.copy(alpha = 0.11f))
+
+        // 하이마운트 제동등
+        faceRect(
+            px(lat - 0.26, roofRear), px(lat + 0.26, roofRear),
+            py(roofRear, roofH - 0.02), py(roofRear, roofH - 0.09),
+            0f, Color(0xFFFF4D6A).copy(alpha = 0.8f),
+        )
+    }
+
+    val roofPath = Path()
+    roofPath.roundedPolygon(
+        listOf(
+            Offset(px(lat - halfRoof, roofRear), py(roofRear, roofH)),
+            Offset(px(lat + halfRoof, roofRear), py(roofRear, roofH)),
+            Offset(px(lat + halfRoof * 0.97, czf), py(czf, roofH)),
+            Offset(px(lat - halfRoof * 0.97, czf), py(czf, roofH)),
+        ),
+        mpx(czf, 0.12),
+    )
+    drawPath(
+        roofPath,
+        Brush.linearGradient(
+            colors = listOf(roofColor.lighten(0.26f), roofColor.darken(0.12f)),
+            start = Offset(px(lat, roofRear), py(roofRear, roofH)),
+            end = Offset(px(lat, czf), py(czf, roofH)),
+        ),
+    )
+    if (shape.roofRail && detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val rz = lat + side * (halfRoof - 0.10)
+            faceRect(
+                px(rz - 0.035, roofRear), px(rz + 0.035, roofRear),
+                py(roofRear, roofH + 0.075), py(roofRear, roofH + 0.005),
+                0f, Color(0xFF20242C).copy(alpha = 0.9f),
+            )
         }
     }
 
+    // ---- 사이드 미러
+    if (detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val m0 = lat + side * (halfCab - 0.02)
+            val m1 = lat + side * (halfCab + 0.26)
+            faceRect(
+                px(m0, czf), px(m1, czf),
+                py(czf, deck + 0.44), py(czf, deck + 0.24),
+                mpx(czf, 0.05), body.darken(0.32f),
+            )
+        }
+    }
+
+    // ---- 리어 스포일러
+    if (shape.spoiler > 0) {
+        val sz0 = zr + 0.03
+        val sz1 = zr + 0.03 + if (shape.spoiler == 2) 0.22 else 0.16
+        val sh0 = deck + if (shape.spoiler == 2) 0.10 else 0.05
+        val sh1 = sh0 + if (shape.spoiler == 2) 0.16 else 0.09
+        val sw = width * 0.47
+        for (side in intArrayOf(-1, 1)) {
+            val sx = lat + side * sw * 0.62
+            faceRect(
+                px(sx - 0.05, zr + 0.02), px(sx + 0.05, zr + 0.02),
+                py(zr, sh0), py(zr, deck), 0f, body.darken(0.45f),
+            )
+        }
+        val spoilerPath = Path()
+        spoilerPath.roundedPolygon(
+            listOf(
+                Offset(px(lat - sw, sz0), py(sz0, sh1)),
+                Offset(px(lat + sw, sz0), py(sz0, sh1)),
+                Offset(px(lat + sw, sz1), py(sz1, sh0)),
+                Offset(px(lat - sw, sz1), py(sz1, sh0)),
+            ),
+            mpx(sz0, 0.06),
+        )
+        drawPath(spoilerPath, body.darken(0.20f))
+    }
+
+    // ---- 후미등(LED 바 또는 클러스터) + 글로우
+    val lampTop = py(zr, deck * 0.84)
+    val lampBot = py(zr, deck * 0.63)
+    val pad = mpx(zr, 0.05)
+    if (shape.tailBar) {
+        val bx0 = px(l + 0.14, zr)
+        val bx1 = px(r - 0.14, zr)
+        faceRect(bx0 - pad, bx1 + pad, lampTop - pad, lampBot + pad, mpx(zr, 0.09), Color(0xFFFF2D55).copy(alpha = 0.14f))
+        faceRect(bx0, bx1, lampTop, lampBot, mpx(zr, 0.05), Color(0xFFE11D48))
+        if (detail) {
+            faceRect(
+                bx0, bx1, lampTop, lampTop + (lampBot - lampTop) * 0.34f,
+                mpx(zr, 0.04), Color(0xFFFF7A8C).copy(alpha = 0.75f),
+            )
+        }
+    } else {
+        for (side in intArrayOf(-1, 1)) {
+            val w0 = lat + side * (width / 2.0 - 0.16)
+            val w1 = lat + side * (width / 2.0 - 0.80)
+            val x0 = px(min(w0, w1), zr)
+            val x1 = px(max(w0, w1), zr)
+            faceRect(x0 - pad, x1 + pad, lampTop - pad, lampBot + pad, mpx(zr, 0.09), Color(0xFFFF2D55).copy(alpha = 0.12f))
+            faceRect(x0, x1, lampTop, lampBot, mpx(zr, 0.05), Color(0xFFD91E3F))
+            if (detail) {
+                faceRect(
+                    x0, x1, lampTop, lampTop + (lampBot - lampTop) * 0.36f,
+                    mpx(zr, 0.04), Color(0xFFFF8391).copy(alpha = 0.7f),
+                )
+            }
+        }
+    }
+
+    // ---- 번호판(차체 중심 기준)
+    val plateW = 0.50
+    faceRect(
+        px(lat - plateW / 2 - 0.02, zr), px(lat + plateW / 2 + 0.02, zr),
+        py(zr, deck * 0.50), py(zr, deck * 0.32),
+        mpx(zr, 0.03), Color(0xFF1B222C).copy(alpha = 0.85f),
+    )
+    faceRect(
+        px(lat - plateW / 2, zr), px(lat + plateW / 2, zr),
+        py(zr, deck * 0.47), py(zr, deck * 0.35),
+        mpx(zr, 0.02), Color(0xFFE7ECF3).copy(alpha = 0.92f),
+    )
+
+    // ---- 듀얼 머플러 / 리플렉터
+    if (shape.dualExhaust && detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val ex = lat + side * 0.34
+            faceRect(
+                px(ex - 0.07, zr), px(ex + 0.07, zr),
+                py(zr, 0.30), py(zr, 0.13), mpx(zr, 0.05), Color(0xFF4B5563),
+            )
+            faceRect(
+                px(ex - 0.05, zr), px(ex + 0.05, zr),
+                py(zr, 0.27), py(zr, 0.17), mpx(zr, 0.04), Color(0xFF0B0F14),
+            )
+        }
+    }
+    if (detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val rx = lat + side * (width / 2.0 - 0.30)
+            faceRect(
+                px(rx - 0.10, zr), px(rx + 0.10, zr),
+                py(zr, 0.32), py(zr, 0.22), mpx(zr, 0.03), Color(0xFFFF6B6B).copy(alpha = 0.55f),
+            )
+        }
+    }
+
+    drawBlinker(cam, lat, width, zr, deck * 0.50, blinker)
     if (isPlayer && invuln > 0.0 && (System.nanoTime() / 90_000_000L) % 2L == 0L) {
-        drawPath(top, Color.White.copy(alpha = 0.30f))
+        drawPath(rear, Color.White.copy(alpha = 0.28f))
+    }
+}
+
+/** 화물차: 캡 + 루프 페어링 + 골조가 있는 컨테이너 적재함. */
+private fun DrawScope.drawTruck(
+    cam: RaceCamera,
+    lat: Double,
+    zr: Double,
+    zf: Double,
+    length: Double,
+    width: Double,
+    body: Color,
+    accent: Color,
+    blinker: Boolean,
+    isPlayer: Boolean,
+    invuln: Double,
+) {
+    val l = lat - width / 2.0
+    val r = lat + width / 2.0
+
+    fun px(v: Double, zz: Double): Float = cam.sx(v, zz)
+    fun py(zz: Double, h: Double): Float = cam.gy(zz) - (h * cam.focal / zz).toFloat()
+    fun mpx(zz: Double, m: Double): Float = (m * cam.focal / zz).toFloat()
+
+    val yBot = cam.gy(zr)
+    val boxTop = 3.12
+    val boxBottom = 1.06
+    val boxZf = zr + length * 0.70
+    val detail = px(r, zr) - px(l, zr) > 22f
+
+    // 그림자
+    val shNear = max(zr - 0.8, 1.2)
+    val shadow = Path()
+    shadow.roundedPolygon(
+        listOf(
+            Offset(px(l - 0.35, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.35, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.35, zf + 0.25), cam.gy(zf + 0.25)),
+            Offset(px(l - 0.35, zf + 0.25), cam.gy(zf + 0.25)),
+        ),
+        mpx(zr, 0.30),
+    )
+    drawPath(shadow, Color.Black.copy(alpha = 0.28f))
+
+    // 앞쪽 캡(적재함에 가려지고 상단만 보인다) + 루프 페어링
+    faceRect(
+        px(l + 0.05, boxZf), px(r - 0.05, boxZf),
+        py(boxZf, 3.00), py(boxZf, 1.10), mpx(boxZf, 0.16),
+        body.darken(0.12f),
+    )
+    val fair = Path()
+    fair.roundedPolygon(
+        listOf(
+            Offset(px(l + 0.16, boxZf), py(boxZf, 3.44)),
+            Offset(px(r - 0.16, boxZf), py(boxZf, 3.44)),
+            Offset(px(r - 0.16, zf), py(zf, 3.18)),
+            Offset(px(l + 0.16, zf), py(zf, 3.18)),
+        ),
+        mpx(boxZf, 0.16),
+    )
+    drawPath(fair, body.lighten(0.10f))
+
+    // 컨테이너 상면
+    val boxDeck = Path()
+    boxDeck.roundedPolygon(
+        listOf(
+            Offset(px(l, zr), py(zr, boxTop)),
+            Offset(px(r, zr), py(zr, boxTop)),
+            Offset(px(r, boxZf), py(boxZf, boxTop)),
+            Offset(px(l, boxZf), py(boxZf, boxTop)),
+        ),
+        mpx(zr, 0.10),
+    )
+    drawPath(
+        boxDeck,
+        Brush.linearGradient(
+            colors = listOf(body.lighten(0.36f), body.lighten(0.12f)),
+            start = Offset(px(lat, zr), py(zr, boxTop)),
+            end = Offset(px(lat, boxZf), py(boxZf, boxTop)),
+        ),
+    )
+
+    // 컨테이너 후면
+    val boxRear = Path()
+    boxRear.roundedPolygon(
+        listOf(
+            Offset(px(l, zr), py(zr, boxTop)),
+            Offset(px(r, zr), py(zr, boxTop)),
+            Offset(px(r, zr), py(zr, boxBottom)),
+            Offset(px(l, zr), py(zr, boxBottom)),
+        ),
+        mpx(zr, 0.09),
+    )
+    drawPath(
+        boxRear,
+        Brush.verticalGradient(
+            colors = listOf(body.lighten(0.18f), body, body.darken(0.32f)),
+            startY = py(zr, boxTop),
+            endY = py(zr, boxBottom),
+        ),
+    )
+
+    // 수직 골조 라인 + 도어 이음선 + 잠금봉
+    if (detail) {
+        val ribs = 7
+        for (k in 1 until ribs) {
+            val xx = px(l + width * k / ribs, zr)
+            drawLine(
+                body.darken(0.36f).copy(alpha = 0.55f),
+                Offset(xx, py(zr, boxTop - 0.12)),
+                Offset(xx, py(zr, boxBottom + 0.08)),
+                max(1f, mpx(zr, 0.045)),
+            )
+        }
+        drawLine(
+            Color.Black.copy(alpha = 0.32f),
+            Offset(px(lat, zr), py(zr, boxTop - 0.08)),
+            Offset(px(lat, zr), py(zr, boxBottom + 0.06)),
+            max(1f, mpx(zr, 0.05)),
+        )
+        for (side in intArrayOf(-1, 1)) {
+            val bx = lat + side * 0.62
+            drawLine(
+                Color(0xFFB8C0CC).copy(alpha = 0.75f),
+                Offset(px(bx, zr), py(zr, boxTop - 0.16)),
+                Offset(px(bx, zr), py(zr, boxBottom + 0.10)),
+                max(1.2f, mpx(zr, 0.055)),
+            )
+            faceRect(
+                px(bx - 0.05, zr), px(bx + 0.05, zr),
+                py(zr, 1.66), py(zr, 1.54), mpx(zr, 0.03), Color(0xFFE2E8F0).copy(alpha = 0.85f),
+            )
+        }
+    }
+
+    // 후면 반사 안전띠(적·백 교차)
+    val bands = listOf(1.32 to 1.44, 1.48 to 1.60)
+    for ((h0, h1) in bands) {
+        if (detail) {
+            val segs = 13
+            for (k in 0 until segs) {
+                val f0 = k.toDouble() / segs
+                val f1 = (k + 1).toDouble() / segs
+                val col = if (k % 2 == 0) Color(0xFFE11D48) else Color(0xFFF1F5F9)
+                faceRect(
+                    px(l + 0.10 + (width - 0.20) * f0, zr), px(l + 0.10 + (width - 0.20) * f1, zr),
+                    py(zr, h1), py(zr, h0), 0f, col.copy(alpha = 0.88f),
+                )
+            }
+        } else {
+            faceRect(
+                px(l + 0.10, zr), px(r - 0.10, zr),
+                py(zr, h1), py(zr, h0), 0f, Color(0xFFF1F5F9).copy(alpha = 0.75f),
+            )
+        }
+    }
+
+    // 섀시 · 하부
+    faceRect(px(l, zr), px(r, zr), py(zr, boxBottom), yBot, mpx(zr, 0.10), Color(0xFF161B24))
+    if (detail) {
+        for (side in intArrayOf(-1, 1)) {
+            for (zz in listOf(zr + 0.06, zr + 1.25)) {
+                if (zz >= boxZf) continue
+                val cx = lat + side * (width / 2.0 - 0.20)
+                faceRect(
+                    px(cx - 0.24, zz), px(cx + 0.24, zz),
+                    py(zz, 0.96), cam.gy(zz), mpx(zz, 0.14), Color(0xFF0B0E13),
+                )
+                faceRect(
+                    px(cx - 0.13, zz), px(cx + 0.13, zz),
+                    py(zz, 0.62), py(zz, 0.30), mpx(zz, 0.08), Color(0xFF77818F).copy(alpha = 0.45f),
+                )
+            }
+        }
+        // 흙받이
+        for (side in intArrayOf(-1, 1)) {
+            val mx = lat + side * (width / 2.0 - 0.02)
+            faceRect(
+                px(mx - 0.06, zr), px(mx + 0.06, zr),
+                py(zr, 0.62), yBot, 0f, Color(0xFF10141A),
+            )
+        }
+    }
+
+    // 후미등 · 번호판 · 리플렉터
+    for (side in intArrayOf(-1, 1)) {
+        val cx = lat + side * (width / 2.0 - 0.30)
+        faceRect(
+            px(cx - 0.16, zr), px(cx + 0.16, zr),
+            py(zr, 1.02), py(zr, 0.78), mpx(zr, 0.05), Color(0xFFD91E3F),
+        )
+        faceRect(
+            px(cx - 0.16, zr), px(cx + 0.16, zr),
+            py(zr, 1.02), py(zr, 0.94), mpx(zr, 0.03), Color(0xFFFF8A9A).copy(alpha = 0.7f),
+        )
+        if (detail) {
+            faceRect(
+                px(lat + side * (width / 2.0 - 0.30) - 0.10, zr), px(lat + side * (width / 2.0 - 0.30) + 0.10, zr),
+                py(zr, 0.70), py(zr, 0.58), mpx(zr, 0.03), Color(0xFFFFB020).copy(alpha = 0.5f),
+            )
+        }
+    }
+    faceRect(
+        px(lat - 0.24, zr), px(lat + 0.24, zr),
+        py(zr, 0.96), py(zr, 0.80), mpx(zr, 0.02), Color(0xFFE7ECF3).copy(alpha = 0.9f),
+    )
+
+    // 캡 사이드 미러(적재함 폭 밖으로 살짝)
+    if (detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val mx = lat + side * (width / 2.0 + 0.10)
+            val mz = zf - 0.30
+            faceRect(
+                px(mx - 0.05, mz), px(mx + 0.05, mz),
+                py(mz, 2.46), py(mz, 2.06), 0f, Color(0xFF2A3038),
+            )
+        }
+    }
+
+    drawBlinker(cam, lat, width, zr, 0.88, blinker)
+    if (isPlayer && invuln > 0.0 && (System.nanoTime() / 90_000_000L) % 2L == 0L) {
+        drawPath(boxRear, Color.White.copy(alpha = 0.26f))
+    }
+}
+
+/** 버스: 높은 차체 · 대형 후면 창 · 지붕 에어컨 유닛. */
+private fun DrawScope.drawBus(
+    cam: RaceCamera,
+    lat: Double,
+    zr: Double,
+    zf: Double,
+    length: Double,
+    width: Double,
+    body: Color,
+    accent: Color,
+    blinker: Boolean,
+    isPlayer: Boolean,
+    invuln: Double,
+) {
+    val l = lat - width / 2.0
+    val r = lat + width / 2.0
+
+    fun px(v: Double, zz: Double): Float = cam.sx(v, zz)
+    fun py(zz: Double, h: Double): Float = cam.gy(zz) - (h * cam.focal / zz).toFloat()
+    fun mpx(zz: Double, m: Double): Float = (m * cam.focal / zz).toFloat()
+
+    val yBot = cam.gy(zr)
+    val bodyTop = 3.08
+    val detail = px(r, zr) - px(l, zr) > 22f
+
+    // 그림자
+    val shNear = max(zr - 0.9, 1.2)
+    val shadow = Path()
+    shadow.roundedPolygon(
+        listOf(
+            Offset(px(l - 0.32, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.32, shNear), cam.gy(shNear)),
+            Offset(px(r + 0.32, zf + 0.25), cam.gy(zf + 0.25)),
+            Offset(px(l - 0.32, zf + 0.25), cam.gy(zf + 0.25)),
+        ),
+        mpx(zr, 0.32),
+    )
+    drawPath(shadow, Color.Black.copy(alpha = 0.28f))
+
+    // 지붕 에어컨 유닛(먼저 그려 차체 뒤로 일부 가린다)
+    val acZ0 = zr + length * 0.22
+    val acZ1 = zr + length * 0.62
+    if (detail) {
+        faceRect(
+            px(lat - width * 0.26, acZ0), px(lat + width * 0.26, acZ0),
+            py(acZ0, bodyTop + 0.30), py(acZ0, bodyTop - 0.02),
+            mpx(acZ0, 0.10), Color(0xFF9AA3AE),
+        )
+        for (k in 1..3) {
+            val yy = py(acZ0, bodyTop + 0.30 - 0.07 * k)
+            drawLine(
+                Color(0xFF5B6470).copy(alpha = 0.7f),
+                Offset(px(lat - width * 0.22, acZ0), yy),
+                Offset(px(lat + width * 0.22, acZ0), yy),
+                max(1f, mpx(acZ0, 0.02)),
+            )
+        }
+    }
+
+    // 상면 + 후면
+    val deckPath = Path()
+    deckPath.roundedPolygon(
+        listOf(
+            Offset(px(l, zr), py(zr, bodyTop)),
+            Offset(px(r, zr), py(zr, bodyTop)),
+            Offset(px(r, zf), py(zf, bodyTop)),
+            Offset(px(l, zf), py(zf, bodyTop)),
+        ),
+        mpx(zr, 0.14),
+    )
+    drawPath(
+        deckPath,
+        Brush.linearGradient(
+            colors = listOf(body.lighten(0.30f), body.lighten(0.06f)),
+            start = Offset(px(lat, zr), py(zr, bodyTop)),
+            end = Offset(px(lat, zf), py(zf, bodyTop)),
+        ),
+    )
+
+    val rear = Path()
+    rear.roundedPolygon(
+        listOf(
+            Offset(px(l, zr), py(zr, bodyTop)),
+            Offset(px(r, zr), py(zr, bodyTop)),
+            Offset(px(r, zr), yBot),
+            Offset(px(l, zr), yBot),
+        ),
+        mpx(zr, 0.20),
+    )
+    drawPath(
+        rear,
+        Brush.verticalGradient(
+            colors = listOf(body.lighten(0.14f), body, body.darken(0.34f)),
+            startY = py(zr, bodyTop),
+            endY = yBot,
+        ),
+    )
+
+    // 하부 스커트
+    faceRect(
+        px(l + 0.03, zr), px(r - 0.03, zr),
+        py(zr, 0.52), yBot, mpx(zr, 0.12), body.darken(0.52f).copy(alpha = 0.7f),
+    )
+
+    // 대형 후면 창
+    val glassTop = py(zr, 2.76)
+    val glassBot = py(zr, 1.80)
+    drawPath(
+        Path().apply {
+            roundedPolygon(
+                listOf(
+                    Offset(px(l + 0.18, zr), glassTop),
+                    Offset(px(r - 0.18, zr), glassTop),
+                    Offset(px(r - 0.18, zr), glassBot),
+                    Offset(px(l + 0.18, zr), glassBot),
+                ),
+                mpx(zr, 0.12),
+            )
+        },
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFF2C4763), Color(0xFF0A1220)),
+            startY = glassTop,
+            endY = glassBot,
+        ),
+    )
+    if (detail) {
+        faceRect(
+            px(l + 0.40, zr), px(r - 0.95, zr),
+            glassTop + (glassBot - glassTop) * 0.18f, glassTop + (glassBot - glassTop) * 0.30f,
+            0f, Color.White.copy(alpha = 0.12f),
+        )
+    }
+
+    // 하부 리버리 라인
+    faceRect(
+        px(l + 0.10, zr), px(r - 0.10, zr),
+        py(zr, 1.36), py(zr, 1.16), mpx(zr, 0.03), accent.copy(alpha = 0.8f),
+    )
+
+    // 엔진 그릴(가로 슬랫)
+    for (k in 0 until 4) {
+        val y0 = py(zr, 1.02 - 0.09 * k)
+        val y1 = py(zr, 0.96 - 0.09 * k)
+        faceRect(
+            px(l + 0.55, zr), px(r - 0.55, zr),
+            y0, y1, mpx(zr, 0.02), Color(0xFF161C25).copy(alpha = 0.85f),
+        )
+    }
+
+    // 후미등(세로형) · 번호판
+    for (side in intArrayOf(-1, 1)) {
+        val cx = lat + side * (width / 2.0 - 0.34)
+        faceRect(
+            px(cx - 0.13, zr), px(cx + 0.13, zr),
+            py(zr, 1.10), py(zr, 0.58), mpx(zr, 0.05), Color(0xFFD91E3F),
+        )
+        faceRect(
+            px(cx - 0.13, zr), px(cx + 0.13, zr),
+            py(zr, 1.10), py(zr, 0.98), mpx(zr, 0.03), Color(0xFFFF8A9A).copy(alpha = 0.7f),
+        )
+        if (detail) {
+            faceRect(
+                px(cx - 0.10, zr), px(cx + 0.10, zr),
+                py(zr, 0.94), py(zr, 0.80), mpx(zr, 0.03), Color(0xFFFFB020).copy(alpha = 0.55f),
+            )
+        }
+    }
+    faceRect(
+        px(lat - 0.26, zr), px(lat + 0.26, zr),
+        py(zr, 1.30), py(zr, 1.14), mpx(zr, 0.02), Color(0xFFE7ECF3).copy(alpha = 0.9f),
+    )
+
+    // 바퀴
+    if (detail) {
+        for (side in intArrayOf(-1, 1)) {
+            val cx = lat + side * (width / 2.0 - 0.02)
+            faceRect(
+                px(cx - 0.16, zr), px(cx + 0.16, zr),
+                py(zr, 1.02), yBot, mpx(zr, 0.12), Color(0xFF0B0E13),
+            )
+            faceRect(
+                px(cx - 0.09, zr), px(cx + 0.09, zr),
+                py(zr, 0.72), py(zr, 0.42), mpx(zr, 0.06), Color(0xFF8A94A3).copy(alpha = 0.45f),
+            )
+        }
+    }
+
+    drawBlinker(cam, lat, width, zr, 1.40, blinker)
+    if (isPlayer && invuln > 0.0 && (System.nanoTime() / 90_000_000L) % 2L == 0L) {
+        drawPath(rear, Color.White.copy(alpha = 0.26f))
+    }
+}
+
+/** 깜빡이(후미 양 끝, 주황 점멸). */
+private fun DrawScope.drawBlinker(
+    cam: RaceCamera,
+    lat: Double,
+    width: Double,
+    zr: Double,
+    heightM: Double,
+    blinker: Boolean,
+) {
+    if (!blinker) return
+    if ((System.nanoTime() / 200_000_000L) % 2L != 0L) return
+    val col = Color(0xFFFFB020)
+    val rad = max(1.4f, (0.15 * cam.focal / zr).toFloat())
+    for (side in intArrayOf(-1, 1)) {
+        val x = cam.sx(lat + side * (width / 2.0 - 0.22), zr)
+        val y = cam.gy(zr) - (heightM * cam.focal / zr).toFloat()
+        drawCircle(col, rad, Offset(x, y))
     }
 }
 

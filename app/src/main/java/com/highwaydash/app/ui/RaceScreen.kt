@@ -112,6 +112,8 @@ fun RaceScreen(
             Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
+                    // 화면 폭의 11%를 끌면 풀 조향. 좌우 버튼과 비슷한 반응 속도를 낸다.
+                    val maxAcc = (size.width * 0.11f).coerceAtLeast(1f)
                     var acc = 0f
                     detectHorizontalDragGestures(
                         onDragStart = {
@@ -121,8 +123,9 @@ fun RaceScreen(
                         onDragEnd = { dragSteer = 0.0 },
                         onDragCancel = { dragSteer = 0.0 },
                         onHorizontalDrag = { change, amount ->
-                            acc += amount
-                            dragSteer = (acc / (size.width * 0.28f)).coerceIn(-1f, 1f).toDouble()
+                            // 누적치를 ±maxAcc로 묶어 반대 방향으로 돌리면 즉시 반응한다.
+                            acc = (acc + amount).coerceIn(-maxAcc, maxAcc)
+                            dragSteer = (acc / maxAcc).coerceIn(-1f, 1f).toDouble()
                             change.consume()
                         },
                     )
