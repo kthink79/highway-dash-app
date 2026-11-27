@@ -381,7 +381,7 @@ class RaceSim(
             if (hit) {
                 if (invuln > 0.0) continue
                 val closing = max(0.0, speed - t.speed)
-                damage((5.0 + closing * 0.42) / car.durability)
+                damage((5.0 + closing * 0.30) / car.durability)
                 speed = min(speed, t.speed * 0.55 + 2.0)
                 lateralVel += sign(if (dLat == 0.0) 1.0 else dLat) * 2.4
                 collisions++
@@ -450,8 +450,8 @@ class RaceSim(
                         event(EventKind.COIN, "코인 +1")
                     }
                     ItemType.REPAIR -> {
-                        hp = min(100.0, hp + 20.0)
-                        event(EventKind.REPAIR, "수리 +20")
+                        hp = min(100.0, hp + 25.0)
+                        event(EventKind.REPAIR, "수리 +25")
                     }
                     ItemType.TURBO -> {
                         nitro = min(1.0, nitro + 0.4)
