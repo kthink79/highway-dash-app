@@ -1,0 +1,83 @@
+package com.highwaydash.app.route
+
+import com.highwaydash.app.core.Geo
+import com.highwaydash.app.core.GeoPoint
+
+/** 내장 경로 DB(오프라인). 실도로 형상을 그대로 담고 있어 네트워크 없이도 코스가 나온다. */
+object FallbackRoutes {
+
+    private val cache = HashMap<String, List<Track>>()
+
+    data class Segment(
+        val id: String,
+        val fromName: String,
+        val toName: String,
+        val from: GeoPoint,
+        val to: GeoPoint,
+    )
+
+    val segments: List<Segment> = FallbackRouteData.segments.map { raw ->
+        val first = Geo.parseEncoded(raw.paths.first().encoded)
+        Segment(
+            id = raw.id,
+            fromName = raw.fromName,
+            toName = raw.toName,
+            from = first.first(),
+            to = first.last(),
+        )
+    }
+
+    fun segmentNameOf(trackId: String): String? = trackId.substringBefore('#').let { id ->
+        segments.firstOrNull { it.id == id }?.let { "${it.fromName} → ${it.toName}" }
+    }
+
+    /** 좌표가 가장 가까운 내장 구간. */
+    fun nearestSegment(from: Place, to: Place): Segment {
+        return segments.minByOrNull { seg ->
+            Geo.distanceMeters(from.point, seg.from) + Geo.distanceMeters(to.point, seg.to)
+        } ?: segments.first()
+    }
+
+    fun tracks(segment: Segment): List<Track> = cache.getOrPut(segment.id) {
+        val raw = FallbackRouteData.segments.first { it.id == segment.id }
+        raw.paths.mapIndexed { index, path ->
+            val points = Geo.parseEncoded(path.encoded)
+            val geometry = RouteGeometry(
+                id = "${segment.id}#${index + 1}",
+                label = "코스 ${index + 1}",
+                fromName = segment.fromName,
+                toName = segment.toName,
+                points = points,
+                distanceMeters = path.distanceMeters,
+                durationSeconds = path.durationSeconds,
+                meanSpeedKmh = path.meanSpeedKmh,
+                source = RouteSource.OFFLINE,
+            )
+            TrackBuilder.build(
+                id = geometry.id,
+                label = geometry.label,
+                fromName = geometry.fromName,
+                toName = geometry.toName,
+                route = geometry,
+            )
+        }
+    }
+
+    fun courseSetFor(from: Place, to: Place): CourseSet {
+        val seg = nearestSegment(from, to)
+        val tracks = tracks(seg)
+        val exact = from.name == seg.fromName && to.name == seg.toName
+        val note = if (exact) {
+            "네트워크 없이 내장 실도로 경로로 생성했습니다."
+        } else {
+            "네트워크 없이 내장 구간(${seg.fromName} → ${seg.toName})으로 대체했습니다."
+        }
+        return CourseSet(
+            fromName = if (exact) from.name else seg.fromName,
+            toName = if (exact) to.name else seg.toName,
+            courses = tracks,
+            source = RouteSource.OFFLINE,
+            note = note,
+        )
+    }
+}

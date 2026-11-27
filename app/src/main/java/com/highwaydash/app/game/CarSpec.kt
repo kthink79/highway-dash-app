@@ -1,0 +1,99 @@
+package com.highwaydash.app.game
+
+import androidx.compose.ui.graphics.Color
+
+enum class BodyStyle { HATCH, COUPE, SUV, MUSCLE }
+
+/** 차량 한 대의 성능·외형. */
+data class CarSpec(
+    val id: String,
+    val name: String,
+    val tagline: String,
+    val body: BodyStyle,
+    val topSpeedKmh: Int,
+    val accel: Double,       // m/s^2 (정지 출발 기준)
+    val handling: Double,    // 0.8 ~ 1.15
+    val durability: Double,  // 높을수록 충돌 피해가 적다
+    val bodyColor: Color,
+    val accentColor: Color,
+    val lengthM: Double = 4.5,
+    val widthM: Double = 1.9,
+) {
+    val topSpeedMps: Double get() = topSpeedKmh / 3.6
+}
+
+object Garage {
+    val cars: List<CarSpec> = listOf(
+        CarSpec(
+            id = "hatch",
+            name = "시티 해치",
+            tagline = "가볍고 민첩 · 좁은 틈 회피에 강함",
+            body = BodyStyle.HATCH,
+            topSpeedKmh = 250,
+            accel = 8.6,
+            handling = 1.12,
+            durability = 0.86,
+            bodyColor = Color(0xFF38BDF8),
+            accentColor = Color(0xFF0EA5E9),
+        ),
+        CarSpec(
+            id = "coupe",
+            name = "스포츠 쿠페",
+            tagline = "고속 안정 · 니트로 효율 최고",
+            body = BodyStyle.COUPE,
+            topSpeedKmh = 305,
+            accel = 8.1,
+            handling = 1.00,
+            durability = 0.92,
+            bodyColor = Color(0xFFF43F5E),
+            accentColor = Color(0xFFBE123C),
+        ),
+        CarSpec(
+            id = "suv",
+            name = "전동 SUV",
+            tagline = "무거운 차체 · 충돌에 가장 강함",
+            body = BodyStyle.SUV,
+            topSpeedKmh = 265,
+            accel = 7.2,
+            handling = 0.94,
+            durability = 1.22,
+            bodyColor = Color(0xFF34D399),
+            accentColor = Color(0xFF059669),
+        ),
+        CarSpec(
+            id = "muscle",
+            name = "머슬카",
+            tagline = "최고속·가속 · 조향은 둔함",
+            body = BodyStyle.MUSCLE,
+            topSpeedKmh = 332,
+            accel = 9.3,
+            handling = 0.86,
+            durability = 1.02,
+            bodyColor = Color(0xFFF59E0B),
+            accentColor = Color(0xFFB45309),
+        ),
+    )
+
+    fun byId(id: String?): CarSpec = cars.firstOrNull { it.id == id } ?: cars.first()
+}
+
+/** 날씨. 접지력·시야·측풍이 실제 주행에 반영된다. */
+enum class WeatherType(
+    val label: String,
+    val icon: String,
+    val grip: Double,
+    val visibility: Double,
+    val windAccel: Double,
+    val desc: String,
+) {
+    CLEAR("맑음", "☀", 1.00, 1.00, 0.0, "건조한 노면 · 최상의 접지력"),
+    RAIN("비", "🌧", 0.74, 0.76, 0.0, "젖은 노면 · 조향이 미끄럽고 시야가 흐림"),
+    SNOW("눈", "❄", 0.54, 0.62, 0.0, "적설 노면 · 제동과 조향 반응이 늦어짐"),
+    WIND("강풍", "🌬", 0.90, 0.94, 2.4, "측풍 · 주기적으로 차가 옆으로 밀림"),
+}
+
+/** 교통량. 러쉬 아워에는 차량이 크게 늘고 차선 변경이 잦아진다. */
+enum class TrafficLevel(val label: String, val density: Double, val desc: String) {
+    NORMAL("한산", 1.0, "기본 교통량 · 추월 보상 ×1.0"),
+    RUSH("러쉬 아워", 2.05, "출퇴근 정체 · 차량 2배, 점수 ×1.6"),
+}

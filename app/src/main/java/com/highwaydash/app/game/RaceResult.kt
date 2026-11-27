@@ -1,0 +1,111 @@
+package com.highwaydash.app.game
+
+import com.highwaydash.app.route.Track
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/** 완주(또는 견인 종료) 후 결과. */
+data class RaceResult(
+    val trackId: String,
+    val trackLabel: String,
+    val fromName: String,
+    val toName: String,
+    val carId: String,
+    val carName: String,
+    val weather: WeatherType,
+    val traffic: TrafficLevel,
+    val timeSeconds: Double,
+    val penaltySeconds: Double,
+    val parSeconds: Double,
+    val avgSpeedKmh: Double,
+    val topSpeedKmh: Double,
+    val nearMisses: Int,
+    val bestCombo: Int,
+    val collisions: Int,
+    val coins: Int,
+    val tows: Int,
+    val distanceMeters: Double,
+    val grade: String,
+    val score: Int,
+    val finished: Boolean,
+    val recordedAt: Long,
+)
+
+object ResultCalculator {
+    private const val PAR_GRIP = 18.0
+
+    /** 이상적인 주행(곡률 한계까지 가속)으로 달렸을 때의 기준 시간. */
+    fun parSeconds(track: Track, car: CarSpec, weather: WeatherType): Double {
+        val grip = PAR_GRIP * weather.grip
+        val vmax = car.topSpeedMps * 0.95
+        var t = 0.0
+        for (i in 1 until track.points.size) {
+            val ds = track.points[i].s - track.points[i - 1].s
+            if (ds <= 0.0) continue
+            val k = abs(track.points[i].curvature)
+            val vCurve = if (k > 1e-5) sqrt(grip / k) else 1e9
+            val v = min(vmax, max(13.0, vCurve))
+            t += ds / v
+        }
+        return t
+    }
+
+    fun grade(time: Double, par: Double, collisions: Int, tows: Int, finished: Boolean): String {
+        if (!finished) return "DNF"
+        val ratio = if (par <= 0.0) 1.0 else time / par
+        return when {
+            ratio <= 1.03 && collisions <= 2 && tows == 0 -> "S"
+            ratio <= 1.16 && collisions <= 6 -> "A"
+            ratio <= 1.38 -> "B"
+            else -> "C"
+        }
+    }
+
+    fun score(nearMisses: Int, bestCombo: Int, coins: Int, collisions: Int, traffic: TrafficLevel): Int {
+        val base = nearMisses * 120 + bestCombo * 40 + coins * 25 - collisions * 150
+        return max(0, (base * (if (traffic == TrafficLevel.RUSH) 1.6 else 1.0)).toInt())
+    }
+
+    fun from(sim: RaceSim, recordedAt: Long = System.currentTimeMillis()): RaceResult {
+        val track = sim.track
+        val par = parSeconds(track, sim.car, sim.weather)
+        val time = sim.totalTime
+        val avg = if (time <= 0.0) 0.0 else (sim.s / time) * 3.6
+        val finished = sim.status == RaceStatus.FINISHED
+        val grade = grade(time, par, sim.collisions, sim.tows, finished)
+        return RaceResult(
+            trackId = track.id,
+            trackLabel = track.label,
+            fromName = track.fromName,
+            toName = track.toName,
+            carId = sim.car.id,
+            carName = sim.car.name,
+            weather = sim.weather,
+            traffic = sim.trafficLevel,
+            timeSeconds = time,
+            penaltySeconds = sim.penaltySeconds,
+            parSeconds = par,
+            avgSpeedKmh = avg,
+            topSpeedKmh = sim.topSpeed * 3.6,
+            nearMisses = sim.nearMisses,
+            bestCombo = sim.bestCombo,
+            collisions = sim.collisions,
+            coins = sim.coins,
+            tows = sim.tows,
+            distanceMeters = sim.s,
+            grade = grade,
+            score = score(sim.nearMisses, sim.bestCombo, sim.coins, sim.collisions, sim.trafficLevel),
+            finished = finished,
+            recordedAt = recordedAt,
+        )
+    }
+}
+
+fun formatTime(seconds: Double): String {
+    val total = seconds.coerceAtLeast(0.0)
+    val m = (total / 60).toInt()
+    val s = (total % 60)
+    return if (m > 0) "%d:%04.1f".format(m, s) else "%.1f초".format(s)
+}

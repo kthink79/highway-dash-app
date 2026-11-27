@@ -1,0 +1,498 @@
+package com.highwaydash.app.game
+
+import com.highwaydash.app.route.Track
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** 한 프레임의 조작 입력. steer -1(좌) ~ +1(우). */
+data class Input(
+    val steer: Double = 0.0,
+    val brake: Double = 0.0,
+    val nitro: Boolean = false,
+)
+
+enum class RaceStatus { RUNNING, TOWING, FINISHED }
+
+enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW }
+
+enum class TrafficKind(
+    val label: String,
+    val lengthM: Double,
+    val widthM: Double,
+    val speedMin: Double,
+    val speedMax: Double,
+) {
+    SEDAN("승용차", 4.5, 1.85, 30.0, 44.0),
+    SUV("SUV", 4.9, 1.95, 28.0, 41.0),
+    VAN("밴", 5.5, 2.00, 26.0, 37.0),
+    TRUCK("화물차", 9.0, 2.40, 24.0, 33.0),
+    BUS("버스", 11.5, 2.50, 23.0, 31.0),
+}
+
+class TrafficVehicle(
+    val id: Int,
+    var s: Double,
+    var laneF: Double,
+    var targetLane: Int,
+    var speed: Double,
+    val kind: TrafficKind,
+    val colorSeed: Int,
+) {
+    var changing = false
+    var changePrep = 0.0
+    var cooldown: Double = 2.0 + (colorSeed % 5)
+    val blinkerOn: Boolean get() = changing && changePrep <= 0.45
+}
+
+enum class ItemType(val label: String) { COIN("코인"), REPAIR("수리"), TURBO("터보") }
+
+class RoadItem(
+    val id: Int,
+    var s: Double,
+    var lateral: Double,
+    val type: ItemType,
+)
+
+/**
+ * 주행 시뮬레이션. 화면·안드로이드에 의존하지 않는 순수 Kotlin이라 JVM 단위 테스트로 검증한다.
+ *
+ * 좌표계: s(출발점에서의 거리) + lateral(중심선 기준 좌우 오프셋, 우측 +).
+ * 곡률이 큰 구간에서는 원심력만큼 차가 바깥으로 밀리므로, 코너 전에 미리 감속해야 한다.
+ */
+class RaceSim(
+    val track: Track,
+    val car: CarSpec,
+    val weather: WeatherType,
+    val trafficLevel: TrafficLevel,
+    seed: Long = 20261127L,
+    startSpeed: Double = 24.0,
+    private val trafficEnabled: Boolean = true,
+) {
+    companion object {
+        /** 곡선에서 버틸 수 있는 횡가속(아케이드 값). v = sqrt(GRIP*R). */
+        const val LAT_GRIP = 22.0
+        const val STEER_BASE = 6.8
+        const val DENSITY_BASE = 12
+    }
+
+    private val rnd = Random(seed)
+    private var windPhase = rnd.nextDouble() * 2 * PI
+
+    var status: RaceStatus = RaceStatus.RUNNING
+        private set
+    var s = 0.0
+        private set
+    var lateral = 0.0
+        private set
+    var lateralVel = 0.0
+        private set
+    var speed = startSpeed
+        private set
+    var hp = 100.0
+        private set
+    var nitro = 0.45
+        private set
+    var elapsed = 0.0
+        private set
+    var penaltySeconds = 0.0
+        private set
+    var collisions = 0
+        private set
+    var nearMisses = 0
+        private set
+    var combo = 0
+        private set
+    var bestCombo = 0
+        private set
+    var coins = 0
+        private set
+    var tows = 0
+        private set
+    var topSpeed = 0.0
+        private set
+    var invuln = 0.0
+        private set
+    var towTimer = 0.0
+        private set
+    var lastEvent = ""
+        private set
+    var lastEventKind = EventKind.NONE
+        private set
+    var lastEventAt = -99.0
+        private set
+    var shake = 0.0
+        private set
+    var nitroActive = false
+        private set
+    var drifting = false
+        private set
+    var windNow = 0.0
+        private set
+
+    private var comboTimeout = 0.0
+    private var wallCooldown = 0.0
+    private var nextId = 1
+    private var spawnCursor = 120.0
+    private var itemCursor = 260.0
+
+    val traffic = ArrayList<TrafficVehicle>()
+    val items = ArrayList<RoadItem>()
+
+    init {
+        if (trafficEnabled) {
+            repeat(targetTraffic()) { spawnOne(80.0 + it * 70.0) }
+        }
+    }
+
+    val progress: Double get() = (s / track.length).coerceIn(0.0, 1.0)
+    val remaining: Double get() = (track.length - s).coerceAtLeast(0.0)
+    val speedKmh: Double get() = speed * 3.6
+    val playableHalfWidth: Double get() = track.width / 2.0 - car.widthM / 2.0 - 0.25
+    val totalTime: Double get() = elapsed + penaltySeconds
+
+    fun lateralOfLane(laneF: Double): Double =
+        -track.width / 2.0 + track.laneWidthM * (laneF + 0.5)
+
+    private fun targetTraffic(): Int = (DENSITY_BASE * trafficLevel.density).toInt()
+
+    // ------------------------------------------------------------------ 진행
+
+    fun step(dt: Double, input: Input = Input()) {
+        if (dt <= 0.0) return
+        shake = max(0.0, shake - dt * 4.0)
+
+        if (status == RaceStatus.TOWING) {
+            towTimer -= dt
+            speed = max(0.0, speed - 26.0 * dt)
+            if (towTimer <= 0.0) {
+                tows++
+                penaltySeconds += 10.0
+                s = max(0.0, s - 160.0)
+                lateral = 0.0
+                lateralVel = 0.0
+                speed = 14.0
+                hp = 45.0
+                invuln = 2.0
+                status = RaceStatus.RUNNING
+                event(EventKind.TOW, "긴급 견인 완료 · 페널티 +10초")
+            }
+            return
+        }
+        if (status != RaceStatus.RUNNING) return
+
+        elapsed += dt
+        invuln = max(0.0, invuln - dt)
+        wallCooldown = max(0.0, wallCooldown - dt)
+        val grip = weather.grip * car.handling
+
+        // ---- 종방향 (자동 가속 + 브레이크/니트로)
+        var vMax = car.topSpeedMps
+        nitroActive = input.nitro && nitro > 0.001 && speed > 4.0
+        if (nitroActive) {
+            nitro = max(0.0, nitro - dt * 0.34)
+            vMax *= 1.12
+        }
+        val tractionFactor = 0.72 + 0.28 * grip
+        var accel = car.accel * tractionFactor * (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
+        if (nitroActive) accel += 7.8
+        if (input.brake > 0.0) accel -= 11.5 * grip * input.brake
+        accel -= 0.22
+        speed = (speed + accel * dt).coerceIn(0.0, vMax)
+
+        // ---- 곡선 원심력
+        val pose = track.poseAt(s)
+        val k = pose.curvature
+        val required = speed * speed * abs(k)
+        val available = LAT_GRIP * grip
+        val excess = required - available
+        drifting = excess > 0.0
+        if (excess > 0.0) {
+            lateralVel -= sign(k) * excess * dt * 0.9
+            speed = max(0.0, speed - excess * 0.35 * dt)
+        }
+
+        // ---- 측풍
+        windNow = if (weather.windAccel > 0.0) {
+            weather.windAccel * sin(2 * PI * (elapsed / 4.6 + windPhase))
+        } else 0.0
+        lateralVel += windNow * dt
+
+        // ---- 조향
+        val steerCap = STEER_BASE * car.handling * grip *
+            (0.45 + 0.55 * (speed / 45.0).coerceIn(0.0, 1.0))
+        val target = input.steer.coerceIn(-1.0, 1.0) * steerCap
+        lateralVel += (target - lateralVel) * min(1.0, dt * 10.0 * grip)
+        lateral += lateralVel * dt
+        // 측풍은 조향과 별개로 차체를 직접 옆으로 민다(카운터 스티어 필요).
+        lateral += windNow * 0.55 * dt
+
+        // ---- 가드레일
+        val limit = playableHalfWidth
+        if (abs(lateral) > limit) {
+            lateral = sign(lateral) * limit
+            val impact = abs(lateralVel)
+            lateralVel = -lateralVel * 0.2
+            if (wallCooldown <= 0.0) {
+                damage(3.0 + impact * 1.4)
+                speed *= 0.90
+                shake = max(shake, 0.32)
+                wallCooldown = 0.4
+                event(EventKind.WALL, "가드레일 충돌")
+            }
+        }
+
+        val oldS = s
+        s += speed * dt
+
+        // ---- 교통/아이템
+        updateTraffic(dt, oldS)
+        updateItems()
+        checkInteractions(oldS)
+
+        topSpeed = max(topSpeed, speed)
+        if (comboTimeout > 0.0) {
+            comboTimeout -= dt
+            if (comboTimeout <= 0.0) combo = 0
+        }
+
+        if (s >= track.length) {
+            s = track.length
+            status = RaceStatus.FINISHED
+            event(EventKind.NONE, "결승선 통과")
+        }
+    }
+
+    // ------------------------------------------------------------------ 교통
+
+    private fun updateTraffic(dt: Double, oldS: Double) {
+        val target = targetTraffic()
+        for (t in traffic) {
+            t.s += t.speed * dt
+            t.cooldown -= dt
+            if (!t.changing && t.cooldown <= 0.0) {
+                maybeChangeLane(t)
+            }
+            if (t.changing) {
+                t.changePrep -= dt
+                if (t.changePrep <= 0.0) {
+                    val diff = t.targetLane - t.laneF
+                    val step = 0.55 * dt
+                    if (abs(diff) <= step) {
+                        t.laneF = t.targetLane.toDouble()
+                        t.changing = false
+                        t.cooldown = 2.5 + rnd.nextDouble() * 4.0
+                    } else {
+                        t.laneF += sign(diff) * step
+                    }
+                }
+            }
+        }
+        traffic.removeAll { it.s < oldS - 120.0 || it.s > oldS + 1600.0 }
+
+        // 앞쪽에 차량을 계속 채워 넣는다.
+        if (trafficEnabled) {
+            var guard = 0
+            while (traffic.size < target && guard < 40) {
+                guard++
+                spawnCursor = max(spawnCursor, oldS + 160.0)
+                if (!spawnOne(spawnCursor)) break
+                spawnCursor += 24.0 + rnd.nextDouble() * 40.0
+            }
+            spawnCursor = max(spawnCursor, oldS + 120.0)
+        }
+    }
+
+    private fun spawnOne(atS: Double): Boolean {
+        if (atS > s + 1200.0) return false
+        val lanes = track.lanes
+        val lane = rnd.nextInt(lanes)
+        // 같은 차선에 겹치는 차가 있으면 건너뛴다.
+        for (t in traffic) {
+            if (abs(t.laneF - lane) < 1.0 && abs(t.s - atS) < 34.0) return false
+        }
+        val kind = when (rnd.nextInt(100)) {
+            in 0..41 -> TrafficKind.SEDAN
+            in 42..63 -> TrafficKind.SUV
+            in 64..79 -> TrafficKind.VAN
+            in 80..92 -> TrafficKind.TRUCK
+            else -> TrafficKind.BUS
+        }
+        val base = kind.speedMin + rnd.nextDouble() * (kind.speedMax - kind.speedMin)
+        val rushFactor = if (trafficLevel == TrafficLevel.RUSH) 0.82 else 1.0
+        val v = base * rushFactor
+        traffic.add(
+            TrafficVehicle(
+                id = nextId++,
+                s = atS + rnd.nextDouble() * 10.0,
+                laneF = lane.toDouble(),
+                targetLane = lane,
+                speed = v,
+                kind = kind,
+                colorSeed = rnd.nextInt(97),
+            )
+        )
+        return true
+    }
+
+    private fun maybeChangeLane(t: TrafficVehicle) {
+        val lanes = track.lanes
+        if (lanes < 2) return
+        val rushBonus = if (trafficLevel == TrafficLevel.RUSH) 0.09 else 0.0
+        val chance = 0.08 + rushBonus
+        // 앞차가 느리면 비켜서려는 성향
+        val blocked = traffic.any {
+            it.id != t.id && abs(it.laneF - t.laneF) < 0.6 && it.s > t.s &&
+                it.s - t.s < 55.0 && it.speed < t.speed - 1.0
+        }
+        if (rnd.nextDouble() > (if (blocked) chance + 0.35 else chance)) {
+            t.cooldown = 1.0
+            return
+        }
+        val candidates = listOf(t.targetLane - 1, t.targetLane + 1)
+            .filter { it in 0 until lanes }
+            .filter { cand -> traffic.none { o -> o.id != t.id && abs(o.laneF - cand) < 0.8 && abs(o.s - t.s) < 26.0 } }
+        if (candidates.isEmpty()) {
+            t.cooldown = 1.0
+            return
+        }
+        t.targetLane = candidates[rnd.nextInt(candidates.size)]
+        t.changing = true
+        t.changePrep = 1.0
+    }
+
+    // ------------------------------------------------------------------ 충돌/추월
+
+    private fun checkInteractions(oldS: Double) {
+        val carLat = lateral
+        for (t in traffic) {
+            val lat = lateralOfLane(t.laneF)
+            val dLat = carLat - lat
+            val dS = t.s - s
+            val halfSumS = (car.lengthM + t.kind.lengthM) / 2.0
+            val halfSumLat = (car.widthM + t.kind.widthM) / 2.0
+
+            val hit = abs(dS) < halfSumS && abs(dLat) < halfSumLat
+            if (hit) {
+                if (invuln > 0.0) continue
+                val closing = max(0.0, speed - t.speed)
+                damage((5.0 + closing * 0.42) / car.durability)
+                speed = min(speed, t.speed * 0.55 + 2.0)
+                lateralVel += sign(if (dLat == 0.0) 1.0 else dLat) * 2.4
+                collisions++
+                combo = 0
+                comboTimeout = 0.0
+                invuln = 0.9
+                shake = 1.0
+                event(EventKind.COLLISION, "${t.kind.label}와 충돌!")
+                continue
+            }
+
+            // 이번 프레임에 우리가 앞질렀는가?
+            val oldRel = t.s - oldS
+            val newRel = t.s - s
+            if (oldRel > 0.0 && newRel <= 0.0) {
+                val gap = abs(dLat) - halfSumLat
+                if (gap in -0.05..0.95) {
+                    nearMisses++
+                    combo = min(combo + 1, 30)
+                    bestCombo = max(bestCombo, combo)
+                    comboTimeout = 5.0
+                    nitro = min(1.0, nitro + 0.12 + min(0.05 * combo, 0.25))
+                    event(EventKind.NEAR_MISS, if (combo > 1) "아슬아슬 추월 ×$combo" else "아슬아슬 추월!")
+                }
+            }
+        }
+    }
+
+    private fun damage(amount: Double) {
+        hp -= amount
+        if (hp <= 0.0) {
+            hp = 0.0
+            status = RaceStatus.TOWING
+            towTimer = 2.2
+            event(EventKind.TOW, "내구도 0 · 긴급 견인 중")
+        }
+    }
+
+    // ------------------------------------------------------------------ 아이템
+
+    private fun updateItems() {
+        while (itemCursor < s + 900.0) {
+            val lane = rnd.nextInt(track.lanes)
+            val lat = lateralOfLane(lane.toDouble())
+            val roll = rnd.nextInt(100)
+            when {
+                roll < 8 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.REPAIR))
+                roll < 20 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.TURBO))
+                roll < 75 -> {
+                    repeat(3) { i ->
+                        items.add(RoadItem(nextId++, itemCursor + i * 9.0, lat, ItemType.COIN))
+                    }
+                }
+            }
+            itemCursor += 140.0 + rnd.nextDouble() * 120.0
+        }
+        items.removeAll { it.s < s - 60.0 }
+        val it2 = items.iterator()
+        while (it2.hasNext()) {
+            val item = it2.next()
+            if (abs(item.s - s) < 4.5 && abs(item.lateral - lateral) < 2.0) {
+                when (item.type) {
+                    ItemType.COIN -> {
+                        coins++
+                        nitro = min(1.0, nitro + 0.06)
+                        event(EventKind.COIN, "코인 +1")
+                    }
+                    ItemType.REPAIR -> {
+                        hp = min(100.0, hp + 20.0)
+                        event(EventKind.REPAIR, "수리 +20")
+                    }
+                    ItemType.TURBO -> {
+                        nitro = min(1.0, nitro + 0.4)
+                        event(EventKind.TURBO, "터보 게이지 +40%")
+                    }
+                }
+                it2.remove()
+            }
+        }
+    }
+
+    private fun event(kind: EventKind, text: String) {
+        lastEventKind = kind
+        lastEvent = text
+        lastEventAt = elapsed
+    }
+
+    /** 화면 흔들림·파티클용: 지금 속도에서 예상되는 횡가속 비율(0~1+). */
+    fun curveLoad(): Double {
+        val k = abs(track.poseAt(s).curvature)
+        return (speed * speed * k) / (LAT_GRIP * weather.grip * car.handling)
+    }
+
+    fun stoppingDistance(): Double {
+        val decel = 11.5 * weather.grip * car.handling
+        return speed * speed / (2 * decel)
+    }
+
+    fun recommendedSpeedForAhead(lookAheadM: Double = 220.0): Double {
+        var limit = car.topSpeedMps
+        var d = 0.0
+        var ss = s
+        while (d < lookAheadM && ss < track.length) {
+            val k = abs(track.poseAt(ss).curvature)
+            if (k > 1e-5) {
+                val v = sqrt(LAT_GRIP * weather.grip * car.handling / k)
+                limit = min(limit, v)
+            }
+            d += 15.0
+            ss += 15.0
+        }
+        return limit
+    }
+}

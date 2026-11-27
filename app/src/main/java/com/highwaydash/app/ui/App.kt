@@ -1,0 +1,947 @@
+package com.highwaydash.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.Garage
+import com.highwaydash.app.game.RaceResult
+import com.highwaydash.app.game.ResultCalculator
+import com.highwaydash.app.game.TrafficLevel
+import com.highwaydash.app.game.WeatherType
+import com.highwaydash.app.game.formatTime
+import com.highwaydash.app.route.CourseSet
+import com.highwaydash.app.route.DifficultyGrade
+import com.highwaydash.app.route.Place
+import com.highwaydash.app.route.PresetPlaces
+import com.highwaydash.app.route.RouteRepository
+import com.highwaydash.app.route.Track
+import com.highwaydash.app.ui.theme.Hd
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private enum class Screen { HOME, PREP, RACE, RESULT }
+
+private enum class SearchTarget { FROM, TO }
+
+@Composable
+fun HighwayDashApp() {
+    val context = LocalContext.current
+    val repo = remember { RouteRepository() }
+    val store = remember { RecordStore(context) }
+    val scope = rememberCoroutineScope()
+
+    var screen by remember { mutableStateOf(Screen.HOME) }
+    var from by remember { mutableStateOf(PresetPlaces.byName("강남역") ?: PresetPlaces.list[0]) }
+    var to by remember { mutableStateOf(PresetPlaces.byName("판교") ?: PresetPlaces.list[1]) }
+    var courseSet by remember { mutableStateOf<CourseSet?>(null) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var searchTarget by remember { mutableStateOf<SearchTarget?>(null) }
+    var showRecords by remember { mutableStateOf(false) }
+    var car by remember { mutableStateOf(Garage.byId(store.lastCarId())) }
+    var weather by remember { mutableStateOf(WeatherType.CLEAR) }
+    var traffic by remember { mutableStateOf(TrafficLevel.NORMAL) }
+    var result by remember { mutableStateOf<RaceResult?>(null) }
+    var newRecord by remember { mutableStateOf(false) }
+    var runKey by remember { mutableStateOf(0) }
+
+    fun loadCourses() {
+        loading = true
+        error = null
+        courseSet = null
+        scope.launch {
+            val set = runCatching { repo.findCourses(from, to) }
+                .getOrElse { e ->
+                    error = "경로를 불러오지 못했습니다: ${e.message}"
+                    null
+                }
+            if (set != null) {
+                courseSet = set
+                selectedId = set.courses.firstOrNull()?.id
+            }
+            loading = false
+        }
+    }
+
+    val selectedTrack: Track? = courseSet?.courses?.firstOrNull { it.id == selectedId }
+
+    Box(Modifier.fillMaxSize().background(Hd.Bg)) {
+        when (screen) {
+            Screen.HOME -> HomeScreen(
+                from = from,
+                to = to,
+                courseSet = courseSet,
+                loading = loading,
+                error = error,
+                selectedId = selectedId,
+                onPickFrom = { searchTarget = SearchTarget.FROM },
+                onPickTo = { searchTarget = SearchTarget.TO },
+                onSwap = {
+                    val f = from
+                    from = to
+                    to = f
+                    courseSet = null
+                },
+                onQuickRoute = { a, b ->
+                    from = a
+                    to = b
+                    loadCourses()
+                },
+                onFind = { loadCourses() },
+                onSelectCourse = { selectedId = it.id },
+                onStart = { if (selectedTrack != null) screen = Screen.PREP },
+                onShowRecords = { showRecords = true },
+                totalRuns = store.totalRuns(),
+            )
+
+            Screen.PREP -> {
+                val track = selectedTrack
+                if (track == null) {
+                    MissingCourse { screen = Screen.HOME }
+                } else {
+                    PrepScreen(
+                        track = track,
+                        car = car,
+                        weather = weather,
+                        traffic = traffic,
+                        best = store.best(track.id),
+                        onCar = {
+                            car = it
+                            store.saveLastCar(it.id)
+                        },
+                        onWeather = { weather = it },
+                        onTraffic = { traffic = it },
+                        onBack = { screen = Screen.HOME },
+                        onStart = {
+                            runKey++
+                            screen = Screen.RACE
+                        },
+                    )
+                }
+            }
+
+            Screen.RACE -> {
+                val track = selectedTrack
+                if (track == null) {
+                    MissingCourse { screen = Screen.HOME }
+                } else {
+                    RaceScreen(
+                        course = track,
+                        car = car,
+                        weather = weather,
+                        traffic = traffic,
+                        runKey = runKey,
+                        onFinish = { r ->
+                            result = r
+                            newRecord = store.save(r)
+                            screen = Screen.RESULT
+                        },
+                        onExit = { screen = Screen.PREP },
+                    )
+                }
+            }
+
+            Screen.RESULT -> {
+                val r = result
+                if (r == null) {
+                    MissingCourse { screen = Screen.HOME }
+                } else {
+                    ResultScreen(
+                        result = r,
+                        newRecord = newRecord,
+                        best = store.best(r.trackId),
+                        onRetry = {
+                            runKey++
+                            screen = Screen.RACE
+                        },
+                        onHome = { screen = Screen.HOME },
+                    )
+                }
+            }
+        }
+
+        searchTarget?.let { target ->
+            SearchOverlay(
+                title = if (target == SearchTarget.FROM) "출발지 선택" else "도착지 선택",
+                current = if (target == SearchTarget.FROM) from else to,
+                repo = repo,
+                onPick = { place ->
+                    if (target == SearchTarget.FROM) from = place else to = place
+                    courseSet = null
+                    searchTarget = null
+                },
+                onDismiss = { searchTarget = null },
+            )
+        }
+
+        if (showRecords) {
+            RecordsOverlay(
+                records = store.all(),
+                onDismiss = { showRecords = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MissingCourse(onHome: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("코스를 먼저 선택해 주세요.", color = Hd.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton("코스 고르러 가기", onHome)
+    }
+}
+
+// --------------------------------------------------------------------- 공통
+
+@Composable
+private fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    color: Color = Hd.Cyan,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                if (enabled) Brush.horizontalGradient(listOf(color, color.copy(alpha = 0.72f)))
+                else Brush.horizontalGradient(listOf(Hd.Surface2, Hd.Surface2))
+            )
+            .then(if (enabled) Modifier.clickable { onClick() } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = if (enabled) Color(0xFF04131A) else Hd.Muted,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Black,
+        )
+    }
+}
+
+@Composable
+private fun GhostButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = Hd.Text,
+) {
+    Box(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Hd.Surface2)
+            .border(1.dp, Hd.Stroke, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+// --------------------------------------------------------------------- 홈
+
+@Composable
+private fun HomeScreen(
+    from: Place,
+    to: Place,
+    courseSet: CourseSet?,
+    loading: Boolean,
+    error: String?,
+    selectedId: String?,
+    totalRuns: Long,
+    onPickFrom: () -> Unit,
+    onPickTo: () -> Unit,
+    onSwap: () -> Unit,
+    onQuickRoute: (Place, Place) -> Unit,
+    onFind: () -> Unit,
+    onSelectCourse: (Track) -> Unit,
+    onStart: () -> Unit,
+    onShowRecords: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Brush.linearGradient(listOf(Hd.Cyan, Hd.Violet))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("🏎", fontSize = 22.sp)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
+                    Text(
+                        "실제 도로를 달리는 종방향 회피 레이싱 · v0.1.0",
+                        fontSize = 12.sp,
+                        color = Hd.Muted,
+                    )
+                }
+                GhostButton(text = "기록", onClick = onShowRecords)
+            }
+        }
+
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Hd.Surface)
+                    .border(1.dp, Hd.Stroke, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+            ) {
+                Text("01  구간 선택", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                PlaceRow("출발", from, Hd.Green, onPickFrom)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Hd.Stroke).padding(vertical = 0.dp))
+                PlaceRow("도착", to, Hd.Red, onPickTo)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GhostButton(text = "⇅ 출발·도착 바꾸기", onClick = onSwap, modifier = Modifier.weight(1f))
+                    GhostButton(text = "지도 검색", onClick = onPickFrom, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        item {
+            Text("빠른 구간", color = Hd.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(PresetPlaces.routes) { pair ->
+                    val (a, b) = pair
+                    val selected = a.name == from.name && b.name == to.name
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) Hd.Cyan.copy(alpha = 0.18f) else Hd.Surface2)
+                            .border(1.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(50))
+                            .clickable { onQuickRoute(a, b) }
+                            .padding(horizontal = 13.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            "${a.name} → ${b.name}",
+                            color = if (selected) Hd.Cyan else Hd.Text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            PrimaryButton(
+                text = when {
+                    loading -> "경로 계산 중…"
+                    courseSet == null -> "실제 도로로 코스 찾기"
+                    else -> "경로 다시 찾기"
+                },
+                onClick = onFind,
+                enabled = !loading,
+            )
+        }
+
+        if (error != null) {
+            item {
+                Text(error, color = Hd.Red, fontSize = 13.sp)
+            }
+        }
+
+        courseSet?.let { set ->
+            item {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${set.fromName} → ${set.toName}",
+                            color = Hd.Text,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        InfoChip(
+                            text = if (set.source == com.highwaydash.app.route.RouteSource.LIVE) "실시간" else "내장",
+                            color = if (set.source == com.highwaydash.app.route.RouteSource.LIVE) Hd.Green else Hd.Amber,
+                        )
+                    }
+                    Text(set.note, color = Hd.Muted, fontSize = 12.sp)
+                }
+            }
+
+            item {
+                CourseMapPreview(
+                    courses = set.courses,
+                    selectedId = selectedId,
+                    height = 220.dp,
+                )
+            }
+
+            items(set.courses) { track ->
+                CourseCard(
+                    track = track,
+                    selected = track.id == selectedId,
+                    onClick = { onSelectCourse(track) },
+                )
+            }
+
+            item {
+                PrimaryButton(
+                    text = if (set.courses.isEmpty()) "코스 없음" else "이 코스로 달리기  →",
+                    onClick = onStart,
+                    enabled = set.courses.isNotEmpty(),
+                )
+            }
+            item {
+                Text(
+                    "주행 기록은 코스별로 자동 저장됩니다 · 지금까지 ${totalRuns}회 주행",
+                    color = Hd.Muted,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (courseSet == null && !loading) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Hd.Surface)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("플레이 방법", color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("· 출발·도착을 고르면 실제 도로에서 코스 1·2·3이 만들어집니다.", color = Hd.Muted, fontSize = 12.sp)
+                    Text("· 코스별 난이도(상·중·하)와 거리·차선 수를 비교해 고르세요.", color = Hd.Muted, fontSize = 12.sp)
+                    Text("· 좌우 터치로 차선을 바꾸고, 차량 사이를 스치면 니트로가 충전됩니다.", color = Hd.Muted, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceRow(label: String, place: Place, color: Color, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(width = 46.dp, height = 26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(color.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(place.name, color = Hd.Text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            if (place.detail.isNotBlank()) {
+                Text(
+                    place.detail,
+                    color = Hd.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text("변경 ›", color = Hd.Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun CourseCard(track: Track, selected: Boolean, onClick: () -> Unit) {
+    val gradeColor = when (track.difficulty.grade) {
+        DifficultyGrade.HARD -> Hd.Red
+        DifficultyGrade.NORMAL -> Hd.Amber
+        DifficultyGrade.EASY -> Hd.Green
+    }
+    val par = remember(track.id) {
+        ResultCalculator.parSeconds(track, Garage.cars[1], WeatherType.CLEAR)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Hd.Surface2 else Hd.Surface)
+            .border(if (selected) 2.dp else 1.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(track.label, color = Hd.Text, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.width(8.dp))
+                InfoChip(text = track.roadClass.label, color = Hd.Violet)
+                Spacer(Modifier.width(6.dp))
+                InfoChip(text = "${track.lanes}차선", color = Hd.Muted)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "%.1fkm · 예상 %s · 최소회전 %.0fm".format(
+                    track.length / 1000.0,
+                    formatTime(par),
+                    track.difficulty.minRadiusM,
+                ),
+                color = Hd.Muted,
+                fontSize = 12.sp,
+            )
+            Text(
+                "곡선 ${track.difficulty.turnPerKmDeg.roundToInt()}°/km · 평균 제한 %.0fkm/h".format(track.meanSpeedKmh),
+                color = Hd.Muted,
+                fontSize = 11.sp,
+            )
+        }
+        GradeBadge(grade = track.difficulty.grade)
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(if (selected) Hd.Cyan else Hd.Stroke),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Text("✓", color = Color(0xFF04131A), fontSize = 13.sp, fontWeight = FontWeight.Black)
+        }
+    }
+}
+
+// --------------------------------------------------------------------- 준비
+
+@Composable
+private fun PrepScreen(
+    track: Track,
+    car: CarSpec,
+    weather: WeatherType,
+    traffic: TrafficLevel,
+    best: RaceRecord?,
+    onCar: (CarSpec) -> Unit,
+    onWeather: (WeatherType) -> Unit,
+    onTraffic: (TrafficLevel) -> Unit,
+    onBack: () -> Unit,
+    onStart: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("←", onBack)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("레이스 준비", fontSize = 22.sp, fontWeight = FontWeight.Black, color = Hd.Text)
+                Text("${track.fromName} → ${track.toName} · ${track.label}", color = Hd.Muted, fontSize = 12.sp)
+            }
+            GradeBadge(track.difficulty.grade)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            StatPill("거리", "%.1fkm".format(track.length / 1000), Hd.Cyan)
+            StatPill("차선", "${track.lanes}차선", Hd.Text)
+            StatPill("도로", track.roadClass.label, Hd.Violet)
+            StatPill("최고기록", best?.let { formatTime(it.timeSeconds) } ?: "—", Hd.Amber)
+        }
+
+        Text("02  차량 선택", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        for (row in Garage.cars.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                row.forEach { c ->
+                    CarCard(c, c.id == car.id, Modifier.weight(1f)) { onCar(c) }
+                }
+            }
+        }
+
+        Text("03  날씨", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        for (row in WeatherType.entries.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                row.forEach { w ->
+                    WeatherCard(w, w == weather, Modifier.weight(1f)) { onWeather(w) }
+                }
+            }
+        }
+
+        Text("04  교통량", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            TrafficLevel.entries.forEach { t ->
+                val selected = t == traffic
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) Hd.Amber.copy(alpha = 0.16f) else Hd.Surface)
+                        .border(1.5.dp, if (selected) Hd.Amber else Hd.Stroke, RoundedCornerShape(16.dp))
+                        .clickable { onTraffic(t) }
+                        .padding(12.dp),
+                ) {
+                    Text(t.label, color = if (selected) Hd.Amber else Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(t.desc, color = Hd.Muted, fontSize = 11.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        PrimaryButton("출발  ▶", onStart, color = Hd.Green)
+        Text(
+            "좌우 터치·드래그로 조향 · 아래 버튼으로 제동/니트로 · 곡선에서는 미리 감속",
+            color = Hd.Muted,
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun CarCard(car: CarSpec, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) Hd.Surface2 else Hd.Surface)
+            .border(if (selected) 2.dp else 1.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CarArtwork(car, Modifier.size(46.dp, 62.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(car.name, color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("${car.topSpeedKmh}km/h", color = Hd.Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        StatBar("가속", (car.accel / 10.0).toFloat(), Hd.Green)
+        StatBar("조향", ((car.handling - 0.7) / 0.5).toFloat(), Hd.Cyan)
+        StatBar("내구", ((car.durability - 0.7) / 0.6).toFloat(), Hd.Amber)
+        Spacer(Modifier.height(6.dp))
+        Text(car.tagline, color = Hd.Muted, fontSize = 10.sp, maxLines = 2)
+    }
+}
+
+@Composable
+private fun WeatherCard(w: WeatherType, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Hd.Cyan.copy(alpha = 0.12f) else Hd.Surface)
+            .border(1.5.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(w.icon, fontSize = 22.sp)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(w.label, color = if (selected) Hd.Cyan else Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(w.desc, color = Hd.Muted, fontSize = 10.sp, maxLines = 2)
+        }
+    }
+}
+
+// --------------------------------------------------------------------- 결과
+
+@Composable
+private fun ResultScreen(
+    result: RaceResult,
+    newRecord: Boolean,
+    best: RaceRecord?,
+    onRetry: () -> Unit,
+    onHome: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (result.finished) "완주!" else "주행 종료",
+            color = Hd.Text,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Black,
+        )
+        Text(
+            "${result.fromName} → ${result.toName} · ${result.carName}",
+            color = Hd.Muted,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        ResultGradeBadge(result.grade)
+        if (newRecord && result.finished) {
+            Spacer(Modifier.height(10.dp))
+            InfoChip("🏅 코스 신기록", Hd.Amber, filled = true)
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(formatTime(result.timeSeconds), color = Hd.Text, fontSize = 44.sp, fontWeight = FontWeight.Black)
+        Text(
+            "기준 ${formatTime(result.parSeconds)} · 페널티 +${"%.0f".format(result.penaltySeconds)}초",
+            color = Hd.Muted,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Hd.Surface)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ResultRow("평균 속도", "%.0f km/h".format(result.avgSpeedKmh))
+            ResultRow("최고 속도", "%.0f km/h".format(result.topSpeedKmh))
+            ResultRow("아슬아슬 추월", "${result.nearMisses}회 (최대 콤보 ${result.bestCombo})", Hd.Cyan)
+            ResultRow("충돌", "${result.collisions}회", if (result.collisions > 5) Hd.Red else Hd.Text)
+            ResultRow("코인", "${result.coins}개", Hd.Amber)
+            ResultRow("긴급 견인", "${result.tows}회", if (result.tows > 0) Hd.Red else Hd.Text)
+            ResultRow("점수", "${result.score}", Hd.Violet)
+            if (best != null) {
+                ResultRow("코스 최고 기록", formatTime(best.timeSeconds), Hd.Amber)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        if (result.grade == "S") {
+            Text("완벽한 주행입니다. 곡선 감속과 추월 타이밍이 모두 정확했습니다.", color = Hd.Amber, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(10.dp))
+        }
+        PrimaryButton("다시 달리기  ↻", onRetry, color = Hd.Green)
+        Spacer(Modifier.height(10.dp))
+        GhostButton("코스 다시 고르기", onHome, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun ResultRow(label: String, value: String, valueColor: Color = Hd.Text) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Hd.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(value, color = valueColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+// --------------------------------------------------------------------- 검색
+
+@Composable
+private fun SearchOverlay(
+    title: String,
+    current: Place,
+    repo: RouteRepository,
+    onPick: (Place) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun search() {
+        if (query.isBlank()) return
+        loading = true
+        failed = false
+        scope.launch {
+            val r = runCatching { repo.searchPlaces(query) }.getOrNull()
+            failed = r == null
+            results = r ?: emptyList()
+            loading = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color(0xEE050A12))) {
+        Column(Modifier.fillMaxSize().padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = Hd.Text, fontSize = 22.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                GhostButton("닫기", onDismiss)
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("현재: ${current.name}", color = Hd.Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("지명·주소로 검색 (예: 수원역, 판교 IC)", color = Hd.Muted, fontSize = 14.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { search() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Hd.Cyan,
+                    unfocusedBorderColor = Hd.Stroke,
+                    focusedTextColor = Hd.Text,
+                    unfocusedTextColor = Hd.Text,
+                    cursorColor = Hd.Cyan,
+                ),
+                shape = RoundedCornerShape(14.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton(
+                    text = if (loading) "검색 중…" else "검색",
+                    onClick = { search() },
+                    enabled = !loading && query.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (failed) {
+                Spacer(Modifier.height(8.dp))
+                Text("검색에 실패했습니다. 아래 빠른 선택을 이용하세요.", color = Hd.Amber, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (results.isNotEmpty()) {
+                    item { Text("검색 결과", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    items(results) { p ->
+                        PlaceResultRow(p) { onPick(p) }
+                    }
+                }
+                item { Text("빠른 선택", color = Hd.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                items(PresetPlaces.list) { p ->
+                    PlaceResultRow(p) { onPick(p) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaceResultRow(place: Place, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Hd.Surface)
+            .border(1.dp, Hd.Stroke, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(place.name, color = Hd.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            if (place.detail.isNotBlank()) {
+                Text(place.detail, color = Hd.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Text("선택", color = Hd.Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+// --------------------------------------------------------------------- 기록
+
+@Composable
+private fun RecordsOverlay(records: List<RaceRecord>, onDismiss: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color(0xEE050A12))) {
+        Column(Modifier.fillMaxSize().padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("코스 기록", color = Hd.Text, fontSize = 22.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                GhostButton("닫기", onDismiss)
+            }
+            Spacer(Modifier.height(12.dp))
+            if (records.isEmpty()) {
+                Text("아직 기록이 없습니다. 첫 주행을 완주해 보세요.", color = Hd.Muted, fontSize = 14.sp)
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(records) { r ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Hd.Surface)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${r.fromName} → ${r.toName}", color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("${r.trackLabel} · ${r.carName}", color = Hd.Muted, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(formatTime(r.timeSeconds), color = Hd.Amber, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                                Text("${r.grade} · 추월 ${r.nearMisses}", color = Hd.Muted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
