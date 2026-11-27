@@ -333,7 +333,7 @@ private fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
                     Text(
-                        "실제 도로를 달리는 종방향 회피 레이싱 · v0.1.0",
+                        "실제 도로를 달리는 종방향 회피 레이싱 · v0.2.0",
                         fontSize = 12.sp,
                         color = Hd.Muted,
                     )

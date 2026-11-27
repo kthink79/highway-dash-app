@@ -1,0 +1,310 @@
+package com.highwaydash.app.ui.render
+
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.highwaydash.app.game.CurveDir
+import com.highwaydash.app.game.MapPoint
+import com.highwaydash.app.game.NavProjection
+import com.highwaydash.app.game.RaceSim
+import com.highwaydash.app.game.TrafficKind
+import com.highwaydash.app.route.SceneryKind
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 우상단 내비게이션 미니맵 (v0.2.0).
+ *
+ * 단순 미니레이더를 대체한다. 실제 코스 폴리라인(커브 포함)·내 차 화살표·목적지 깃발·
+ * 주변 차량·다음 커브 방향/거리/권장 속도·현재 지형 이름을 한 화면에 담는다.
+ * 진행 방향이 위로 오는 heading-up 지도다.
+ */
+internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudTick: Int) {
+    hudTick
+    val w = size.width
+    val h = size.height
+    if (w < 20f || h < 20f) return
+    val track = sim.track
+    val panelR = CornerRadius(w * 0.10f, w * 0.10f)
+    val mapBottom = h * 0.76f
+    val ppm = (mapBottom * 0.62f) / 320f
+    val anchorX = w * 0.5f
+    val anchorY = mapBottom * 0.80f
+
+    // ---- 패널
+    drawRoundRect(Color(0xF00A1018), Offset(0f, 0f), Size(w, h), panelR)
+    clipRect(1.5f, 1.5f, w - 1.5f, h - 1.5f) {
+        // 지도 바탕(살짝 밝은 남색)
+        drawRect(
+            brush = Brush.verticalGradient(
+                listOf(Color(0xFF101A26), Color(0xFF0A121B)),
+                startY = 0f,
+                endY = mapBottom,
+            ),
+            topLeft = Offset(0f, 0f),
+            size = Size(w, mapBottom),
+        )
+        // 지형 힌트: 현재 구간 색조
+        val zone = track.scenery.zoneAt(sim.s)
+        val tone = when (zone.kind) {
+            SceneryKind.CITY_CORE, SceneryKind.CITY_EDGE -> Color(0xFF3A4A60)
+            SceneryKind.FOREST, SceneryKind.MOUNTAIN -> Color(0xFF2A4636)
+            SceneryKind.RIVER, SceneryKind.COAST, SceneryKind.BRIDGE -> Color(0xFF1E3D57)
+            SceneryKind.INDUSTRIAL -> Color(0xFF4A4030)
+            SceneryKind.PLAIN -> Color(0xFF384A38)
+        }
+        drawRect(tone.copy(alpha = 0.13f), Offset(0f, 0f), Size(w, mapBottom))
+
+        // ---- 코스 폴리라인
+        val pts: List<MapPoint> = NavProjection.routePath(
+            track = track,
+            s = sim.s,
+            lateral = sim.lateral,
+            aheadM = 340.0,
+            behindM = 60.0,
+            pxPerMeter = ppm,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            stepM = 6.0,
+        )
+        if (pts.size >= 2) {
+            fun buildPath(): Path {
+                val p = Path()
+                p.moveTo(pts[0].x, pts[0].y)
+                for (i in 1 until pts.size) p.lineTo(pts[i].x, pts[i].y)
+                return p
+            }
+            val line = buildPath()
+            drawPath(line, Color(0xFF04080D).copy(alpha = 0.9f), style = Stroke(width = max(7f, w * 0.052f)))
+            drawPath(line, Color(0xFF46566B), style = Stroke(width = max(5f, w * 0.036f)))
+            drawPath(line, Color(0xFFD7E2EE), style = Stroke(width = max(2.4f, w * 0.018f)))
+            // 중앙 점선
+            drawPath(
+                line,
+                Color(0xFF7F93A8).copy(alpha = 0.55f),
+                style = Stroke(
+                    width = max(1f, w * 0.005f),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 0.022f, w * 0.026f)),
+                ),
+            )
+            // 교량·터널 구간 표시
+            for (span in track.scenery.bridges + track.scenery.tunnels) {
+                val ss = ((span.fromS + span.toS) / 2.0).coerceIn(0.0, track.length)
+                val (mx, my) = NavProjection.project(track, sim.s, sim.lateral, ss, 0.0, ppm)
+                val x = anchorX + mx
+                val y = anchorY - my
+                if (y < mapBottom && y > 4f && x > 4f && x < w - 4f) {
+                    drawCircle(
+                        if (span in track.scenery.tunnels) Color(0xFFA78BFA) else Color(0xFF38BDF8),
+                        max(1.6f, w * 0.014f),
+                        Offset(x, y),
+                    )
+                }
+            }
+        }
+
+        // ---- 주변 차량
+        for (car in sim.traffic) {
+            val d = car.s - sim.s
+            if (d < -70.0 || d > 360.0) continue
+            val (mx, my) = NavProjection.project(
+                track, sim.s, sim.lateral, car.s, sim.lateralOfLane(car.laneF), ppm,
+            )
+            val x = anchorX + mx
+            val y = anchorY - my
+            if (y < 3f || y > mapBottom - 1f || x < 2f || x > w - 2f) continue
+            val c = when (car.kind) {
+                TrafficKind.TRUCK, TrafficKind.BUS -> Color(0xFFFFB020)
+                TrafficKind.VAN -> Color(0xFFC084FC)
+                else -> Color(0xFFE2E8F0)
+            }
+            val r = if (car.kind == TrafficKind.TRUCK || car.kind == TrafficKind.BUS) {
+                max(2.2f, w * 0.020f)
+            } else max(1.6f, w * 0.014f)
+            drawCircle(c.copy(alpha = 0.9f), r, Offset(x, y))
+        }
+
+        // ---- 목적지 깃발
+        val (ex, ey) = NavProjection.project(track, sim.s, sim.lateral, track.length, 0.0, ppm)
+        var fx = anchorX + ex
+        var fy = anchorY - ey
+        val onMap = fy > 6f && fy < mapBottom - 4f
+        fy = fy.coerceIn(6f, mapBottom - 5f)
+        fx = fx.coerceIn(7f, w - 7f)
+        if (onMap) {
+            drawLine(Color(0xFF0B1119), Offset(fx, fy), Offset(fx, fy - w * 0.10f), max(1.4f, w * 0.012f))
+            val flag = Path()
+            flag.moveTo(fx, fy - w * 0.10f)
+            flag.lineTo(fx + w * 0.075f, fy - w * 0.078f)
+            flag.lineTo(fx, fy - w * 0.052f)
+            flag.close()
+            drawPath(flag, Color(0xFF34D399))
+        } else {
+            // 화면 밖: 위쪽 가장자리에 남은 거리와 함께 방향 표시
+            val chevron = Path()
+            chevron.moveTo(fx - w * 0.04f, fy + w * 0.05f)
+            chevron.lineTo(fx, fy)
+            chevron.lineTo(fx + w * 0.04f, fy + w * 0.05f)
+            drawPath(chevron, Color(0xFF34D399), style = Stroke(width = max(1.6f, w * 0.014f)))
+        }
+
+        // ---- 내 차 화살표
+        val arrow = Path()
+        arrow.moveTo(anchorX, anchorY - w * 0.055f)
+        arrow.lineTo(anchorX - w * 0.040f, anchorY + w * 0.040f)
+        arrow.lineTo(anchorX, anchorY + w * 0.018f)
+        arrow.lineTo(anchorX + w * 0.040f, anchorY + w * 0.040f)
+        arrow.close()
+        drawPath(arrow, Color(0xFF0B1119))
+        val inner = Path()
+        inner.moveTo(anchorX, anchorY - w * 0.044f)
+        inner.lineTo(anchorX - w * 0.031f, anchorY + w * 0.030f)
+        inner.lineTo(anchorX, anchorY + w * 0.011f)
+        inner.lineTo(anchorX + w * 0.031f, anchorY + w * 0.030f)
+        inner.close()
+        drawPath(inner, Color(0xFF22D3EE))
+    }
+
+    // ---- 상단: 다음 커브 안내 배지
+    val curve = NavProjection.nextCurve(track, sim.s)
+    val badgeW = w * 0.94f
+    val badgeH = h * 0.13f
+    val bx = w * 0.03f
+    val by = h * 0.03f
+    val curveColor = when {
+        curve.distanceM < 90.0 -> Color(0xFFFF5A6E)
+        curve.distanceM < 220.0 -> Color(0xFFFFB020)
+        else -> Color(0xFF7DD3FC)
+    }
+    drawRoundRect(
+        Color(0xFF0A0F16).copy(alpha = 0.86f),
+        Offset(bx, by),
+        Size(badgeW, badgeH),
+        CornerRadius(badgeH * 0.30f, badgeH * 0.30f),
+    )
+    drawRoundRect(
+        curveColor.copy(alpha = 0.35f),
+        Offset(bx, by),
+        Size(badgeW, badgeH),
+        CornerRadius(badgeH * 0.30f, badgeH * 0.30f),
+        style = Stroke(width = max(1f, w * 0.006f)),
+    )
+    val distText = if (curve.dir == CurveDir.NONE) {
+        "직선 ${(sim.remaining / 1000.0).roundToInt()}km"
+    } else {
+        "${curve.dir.arrow} ${(curve.distanceM / 10.0).roundToInt() * 10}m"
+    }
+    drawSmallText(
+        textMeasurer, distText,
+        x = bx + badgeH * 0.28f,
+        y = by + badgeH * 0.20f,
+        sizeSp = (h * 0.044f).coerceIn(8.5f, 13f),
+        color = curveColor,
+        bold = true,
+    )
+    if (curve.dir != CurveDir.NONE) {
+        drawSmallText(
+            textMeasurer, "권장 ${curve.recommendedKmh.roundToInt()}",
+            x = bx + badgeW * 0.60f,
+            y = by + badgeH * 0.28f,
+            sizeSp = (h * 0.030f).coerceIn(7f, 9.5f),
+            color = Color(0xFF9FB3C8),
+            bold = false,
+        )
+    }
+
+    // ---- 하단 정보 띠
+    val stripTop = mapBottom
+    drawRect(
+        Color(0xFF0A1018).copy(alpha = 0.96f),
+        Offset(0f, stripTop),
+        Size(w, h - stripTop),
+    )
+    val zone = track.scenery.zoneAt(sim.s)
+    drawSmallText(
+        textMeasurer,
+        "${zone.kind.icon} ${zone.kind.label}",
+        x = w * 0.05f,
+        y = stripTop + (h - stripTop) * 0.16f,
+        sizeSp = (h * 0.028f).coerceIn(7f, 9.5f),
+        color = Color(0xFFB7C6D6),
+        bold = false,
+    )
+    val nextLabel = track.scenery.nextLabel(sim.s, 1500.0)
+    val hint = nextLabel?.text ?: "${(sim.remaining / 1000.0).let { "%.1f".format(it) }}km"
+    drawSmallText(
+        textMeasurer,
+        "▶ $hint",
+        x = w * 0.05f,
+        y = stripTop + (h - stripTop) * 0.52f,
+        sizeSp = (h * 0.030f).coerceIn(7.5f, 10f),
+        color = Color(0xFFE7EFF8),
+        bold = true,
+    )
+    // 남은 거리
+    drawSmallText(
+        textMeasurer,
+        "${"%.1f".format(sim.remaining / 1000.0)}km",
+        x = w * 0.52f,
+        y = stripTop + (h - stripTop) * 0.52f,
+        sizeSp = (h * 0.030f).coerceIn(7.5f, 10f),
+        color = Color(0xFF9FB3C8),
+        bold = false,
+    )
+    // 축척 막대
+    val scaleM = 100f
+    val scalePx = (scaleM * ppm).coerceAtMost(w * 0.30f)
+    val sy = h - max(3f, h * 0.035f)
+    drawLine(Color(0xFF5A6B7D), Offset(w * 0.05f, sy), Offset(w * 0.05f + scalePx, sy), max(1f, h * 0.008f))
+    drawSmallText(
+        textMeasurer, "100m",
+        x = w * 0.05f + scalePx + 3f,
+        y = sy - h * 0.030f,
+        sizeSp = (h * 0.024f).coerceIn(6f, 8f),
+        color = Color(0xFF7B8B9D),
+        bold = false,
+    )
+
+    // 테두리
+    drawRoundRect(
+        Color(0xFF2C3A4A),
+        Offset(0f, 0f),
+        Size(w, h),
+        panelR,
+        style = Stroke(width = max(1f, w * 0.006f)),
+    )
+}
+
+private fun DrawScope.drawSmallText(
+    textMeasurer: TextMeasurer,
+    text: String,
+    x: Float,
+    y: Float,
+    sizeSp: Float,
+    color: Color,
+    bold: Boolean,
+) {
+    val layout = textMeasurer.measure(
+        AnnotatedString(text),
+        style = TextStyle(
+            color = color,
+            fontSize = sizeSp.sp,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        ),
+    )
+    drawText(layout, topLeft = Offset(x, min(y, size.height - layout.size.height.toFloat() - 1f)))
+}

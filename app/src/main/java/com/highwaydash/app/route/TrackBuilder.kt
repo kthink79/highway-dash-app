@@ -58,6 +58,16 @@ class Track(
     val meanSpeedKmh: Double,
     val startPoint: GeoPoint,
     val endPoint: GeoPoint,
+    /** v0.2.0: 주행 구간의 실제 지형(도심·산악·수면·교량·터널) 프로파일. */
+    val scenery: SceneryProfile = SceneryPlanner.build(
+        segmentId = id,
+        fromName = fromName,
+        toName = toName,
+        length = points.last().s,
+        meanSpeedKmh = meanSpeedKmh,
+        lanes = lanes,
+        points = points,
+    ),
 ) {
     val length: Double get() = points.last().s
     val width: Double get() = lanes * laneWidthM
@@ -165,6 +175,15 @@ object TrackBuilder {
             meanSpeedKmh = route.meanSpeedKmh,
             startPoint = route.points.first(),
             endPoint = route.points.last(),
+            scenery = SceneryPlanner.build(
+                segmentId = route.id,
+                fromName = route.fromName,
+                toName = route.toName,
+                length = length,
+                meanSpeedKmh = route.meanSpeedKmh,
+                lanes = roadClass.lanes,
+                points = points,
+            ),
         )
     }
 

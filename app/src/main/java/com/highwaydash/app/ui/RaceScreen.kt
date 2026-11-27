@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +53,9 @@ import com.highwaydash.app.game.TrafficLevel
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.game.formatTime
 import com.highwaydash.app.route.Track
+import com.highwaydash.app.ui.render.drawNavMap
 import com.highwaydash.app.ui.render.drawRaceScene
+import com.highwaydash.app.ui.render.drawRearView
 import com.highwaydash.app.ui.theme.Hd
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -182,11 +185,28 @@ fun RaceScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    MiniRadar(sim, hudTick, Modifier.width(96.dp).height(112.dp))
+                    // v0.2.0: 내비게이션 스타일 미니맵(코스 폴리라인·내 차 화살표·목적지 깃발·
+                    // 다음 커브 안내·주변 차량·현재 지형)
+                    Canvas(Modifier.width(118.dp).height(150.dp)) {
+                        hudTick
+                        drawNavMap(sim, textMeasurer, hudTick)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
             ProgressBar(sim.progress, sim.remaining, course)
+        }
+
+        // ---------------- 상단 중앙 후방 룸미러
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .offset(x = (-30).dp, y = 84.dp),
+        ) {
+            Canvas(Modifier.width(150.dp).height(48.dp)) {
+                frame
+                drawRearView(sim, sim.elapsed, hudTick)
+            }
         }
 
         // ---------------- 중앙 이벤트
@@ -330,51 +350,6 @@ fun RaceScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MiniRadar(sim: RaceSim, tick: Int, modifier: Modifier = Modifier) {
-    val range = 280.0
-    Canvas(
-        modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xB3050A12))
-            .border(1.dp, Hd.Stroke, RoundedCornerShape(12.dp))
-    ) {
-        tick // 매 틱마다 다시 그린다
-        val lanes = sim.track.lanes
-        val laneW = size.width / lanes
-        for (l in 1 until lanes) {
-            drawLine(
-                Hd.Stroke.copy(alpha = 0.8f),
-                Offset(laneW * l, 0f),
-                Offset(laneW * l, size.height),
-                1f,
-            )
-        }
-        // 거리 기준선
-        for (q in 1..2) {
-            val y = size.height * (1f - q / 3f)
-            drawLine(Hd.Stroke.copy(alpha = 0.45f), Offset(0f, y), Offset(size.width, y), 1f)
-        }
-        for (t in sim.traffic) {
-            val d = t.s - sim.s
-            if (d < -4.0 || d > range) continue
-            val y = size.height * (1f - (d / range)).toFloat()
-            val x = laneW * (t.laneF.toFloat() + 0.5f)
-            val c = when (t.kind) {
-                com.highwaydash.app.game.TrafficKind.TRUCK,
-                com.highwaydash.app.game.TrafficKind.BUS -> Hd.Amber
-                com.highwaydash.app.game.TrafficKind.VAN -> Hd.Violet
-                else -> Hd.Text
-            }
-            drawCircle(c.copy(alpha = 0.85f), 2.6.dp.toPx(), Offset(x, y))
-        }
-        // 플레이어
-        val px = laneW * ((sim.lateral / sim.track.laneWidthM).toFloat() + lanes / 2f)
-        drawCircle(Hd.Cyan, 3.4.dp.toPx(), Offset(px.coerceIn(3f, size.width - 3f), size.height - 8f))
-        drawRect(Hd.Cyan.copy(alpha = 0.35f), Offset(0f, size.height - 2f), Size(size.width, 2f))
     }
 }
 

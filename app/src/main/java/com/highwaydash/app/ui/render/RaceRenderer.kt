@@ -45,62 +45,6 @@ class RaceCamera(val w: Float, val h: Float, roadWidthM: Double) {
     fun scale(z: Double): Float = focal / z.toFloat()
 }
 
-private class Palette(
-    val skyTop: Color,
-    val skyBottom: Color,
-    val grass: Color,
-    val grassDark: Color,
-    val asphalt: Color,
-    val asphaltEdge: Color,
-    val line: Color,
-    val median: Color,
-    val haze: Color,
-    val particle: Color,
-)
-
-private fun paletteFor(weather: WeatherType): Palette = when (weather) {
-    WeatherType.CLEAR -> Palette(
-        skyTop = Color(0xFF0B1224), skyBottom = Color(0xFF2A3A55),
-        grass = Color(0xFF23402C), grassDark = Color(0xFF1A3122),
-        asphalt = Color(0xFF3A3F49), asphaltEdge = Color(0xFF4A505C),
-        line = Color(0xFFF4F4F5), median = Color(0xFFB9BEC7),
-        haze = Color(0xFF4A5F7A), particle = Color.White,
-    )
-    WeatherType.RAIN -> Palette(
-        skyTop = Color(0xFF080C16), skyBottom = Color(0xFF1E2A3B),
-        grass = Color(0xFF1B2A24), grassDark = Color(0xFF15211C),
-        asphalt = Color(0xFF2B303A), asphaltEdge = Color(0xFF3A414E),
-        line = Color(0xFFE8EDF2), median = Color(0xFF8C939D),
-        haze = Color(0xFF3C4E63), particle = Color(0xFF9CC7E8),
-    )
-    WeatherType.SNOW -> Palette(
-        skyTop = Color(0xFF151E2C), skyBottom = Color(0xFF44526A),
-        grass = Color(0xFF9AA9B7), grassDark = Color(0xFF7C8B99),
-        asphalt = Color(0xFF4C5563), asphaltEdge = Color(0xFF5C6675),
-        line = Color(0xFFF8FAFC), median = Color(0xFFD5DBE3),
-        haze = Color(0xFF8FA2B5), particle = Color(0xFFF8FAFC),
-    )
-    WeatherType.WIND -> Palette(
-        skyTop = Color(0xFF0A1020), skyBottom = Color(0xFF24344A),
-        grass = Color(0xFF26382B), grassDark = Color(0xFF1C2A20),
-        asphalt = Color(0xFF343A44), asphaltEdge = Color(0xFF454C58),
-        line = Color(0xFFF4F4F5), median = Color(0xFFAEB4BD),
-        haze = Color(0xFF44607C), particle = Color(0xFFCDE7FF),
-    )
-}
-
-private val trafficColors = listOf(
-    Color(0xFFE5E7EB), Color(0xFF9CA3AF), Color(0xFF374151), Color(0xFF1D4ED8),
-    Color(0xFFB91C1C), Color(0xFF0F766E), Color(0xFF7C3AED), Color(0xFFCA8A04),
-)
-
-private fun Color.darken(f: Float): Color = Color(
-    red = red * (1 - f),
-    green = green * (1 - f),
-    blue = blue * (1 - f),
-    alpha = alpha,
-)
-
 private fun addQuad(path: Path, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float, x4: Float, y4: Float) {
     path.moveTo(x1, y1)
     path.lineTo(x2, y2)
@@ -118,6 +62,7 @@ fun DrawScope.drawRaceScene(
     val track = sim.track
     val pal = paletteFor(sim.weather)
     val cam = RaceCamera(size.width, size.height, track.width)
+    val view = RoadView(sim, cam)
     val rand = Random((t * 7).toInt())
 
     withTransform({
@@ -126,16 +71,9 @@ fun DrawScope.drawRaceScene(
             translate(rand.nextFloat() * amp - amp / 2, rand.nextFloat() * amp - amp / 2)
         }
     }) {
-        // ---- 하늘 / 지면
-        drawRect(
-            brush = Brush.verticalGradient(
-                listOf(pal.skyTop, pal.skyBottom),
-                startY = 0f,
-                endY = cam.horizon + 30f,
-            ),
-            topLeft = Offset(0f, 0f),
-            size = Size(size.width, cam.horizon + 30f),
-        )
+        // ---- 하늘 · 원경 지형(능선/스카이라인) · 지면 · 수면
+        drawSkyBackdrop(cam, pal, t)
+        drawFarTerrain(sim, cam, view, pal, t)
         drawRect(
             brush = Brush.verticalGradient(
                 listOf(pal.haze, pal.grassDark, pal.grass),
@@ -145,6 +83,8 @@ fun DrawScope.drawRaceScene(
             topLeft = Offset(0f, cam.horizon),
             size = Size(size.width, size.height - cam.horizon),
         )
+        // 강·해안·교량 구간: 도로 옆으로 수면이 펼쳐진다(도로는 그 위에 다시 그린다).
+        drawWaterBody(sim, cam, pal, t)
 
         val pp = track.poseAt(sim.s)
         val fx = sin(pp.heading)
@@ -207,6 +147,10 @@ fun DrawScope.drawRaceScene(
             )
         }
         drawPath(road, pal.asphalt)
+
+        // ---- 날씨 노면(젖은 노면·물웅덩이 / 설경·바퀴 자국) + 헤드라이트 빛 웅덩이
+        drawWeatherSurface(sim, cam, view, pal, samples, half, t)
+        drawHeadlightCone(sim, cam, pal)
 
         // ---- 가장자리 실선
         val edgeW = 0.20
@@ -273,6 +217,10 @@ fun DrawScope.drawRaceScene(
 
         drawSigns(sim, cam, textMeasurer)
 
+        // ---- 터널(입구·내부)과 도로변 시설물(방음벽·가로등·가로수·교량 난간·눈더미)
+        drawTunnelScene(sim, cam, view, pal, t)
+        drawRoadsideProps(sim, cam, view, pal, t)
+
         // ---- 아이템 (item.lateral을 더해야 도로 위 실제 횡위치에 그려진다)
         for (item in sim.items) {
             val (centerLat, z) = rel(item.s)
@@ -308,12 +256,17 @@ fun DrawScope.drawRaceScene(
         }
 
         // ---- 교통 차량 (먼 것부터)
+        val wet = sim.weather == WeatherType.RAIN
         for (car in sim.traffic.sortedByDescending { it.s }) {
             val (centerLat, z) = rel(car.s)
             // 차체 앞부분이 아직 시야 안이면 그린다(중심 거리로 잘라 긴 화물차가 사라지지 않게).
             if (z + car.kind.lengthM / 2.0 < NEAR_CLIP_Z || z > 620.0) continue
             val carLat = SceneProjection.trafficLat(sim, centerLat, car.laneF)
             val color = trafficColors[car.colorSeed % trafficColors.size]
+            // 비 오는 날: 후미등이 젖은 노면에 번진다
+            if (wet) {
+                drawWetReflection(cam, carLat, z, car.kind.widthM, Color(0xFFFF3B4E), 0.8f)
+            }
             drawVehicle(
                 cam = cam,
                 lat = carLat,
@@ -326,10 +279,16 @@ fun DrawScope.drawRaceScene(
                 isPlayer = false,
                 invuln = 0.0,
                 trafficKind = car.kind,
+                // 카메라는 내 차 뒤(22m)에 있으므로, 내 차보다 뒤에 있는 차체는 그리지 않는다.
+                // (예전에는 후방 차가 내 차 위치에 겹쳐 그려져 '스쳐 지나가는' 것처럼 보였다)
+                clipZ = cam.back,
             )
         }
 
         // ---- 플레이어 차량
+        if (wet) {
+            drawWetReflection(cam, 0.0, cam.back, sim.car.widthM, Color(0xFFFF3B4E), 0.55f)
+        }
         drawVehicle(
             cam = cam,
             lat = 0.0,
@@ -355,7 +314,7 @@ fun DrawScope.drawRaceScene(
             size = Size(size.width, size.height * 0.17f),
         )
 
-        drawWeatherParticles(sim, t, pal, rand)
+        drawWeatherFx(sim, cam, view, pal, t)
 
         // ---- 속도감
         val spd = (sim.speed / 58.0).coerceIn(0.0, 1.0).toFloat()
@@ -433,13 +392,6 @@ private fun DrawScope.drawSigns(sim: RaceSim, cam: RaceCamera, textMeasurer: Tex
 
 /** 카메라 앞 최소 거리. 이보다 가까운 부분은 잘라 그린다(투영 발산 방지). */
 private const val NEAR_CLIP_Z = 2.5
-
-private fun Color.lighten(f: Float): Color = Color(
-    red = red + (1f - red) * f,
-    green = green + (1f - green) * f,
-    blue = blue + (1f - blue) * f,
-    alpha = alpha,
-)
 
 /** 꼭짓점을 둥글게 깎은 다각형을 Path에 추가한다(화면 좌표 기준). */
 private fun Path.roundedPolygon(pts: List<Offset>, radius: Float) {
@@ -559,12 +511,13 @@ private fun DrawScope.drawVehicle(
     invuln: Double,
     bodyStyle: BodyStyle? = null,
     trafficKind: TrafficKind? = null,
+    clipZ: Double = NEAR_CLIP_Z,
 ) {
     val zFront = z + length / 2.0
-    if (zFront < NEAR_CLIP_Z) return
+    if (zFront < clipZ) return
     val zf = zFront
     // 차체 앞부분이 시야 안이면 뒤쪽만 잘라 계속 그린다(긴 화물차·버스가 갑자기 사라지지 않게).
-    val zr = max(z - length / 2.0, NEAR_CLIP_Z)
+    val zr = max(z - length / 2.0, clipZ)
     if (zf - zr < 0.05) return
 
     when (trafficKind) {
@@ -1341,48 +1294,5 @@ private fun DrawScope.drawBlinker(
         val x = cam.sx(lat + side * (width / 2.0 - 0.22), zr)
         val y = cam.gy(zr) - (heightM * cam.focal / zr).toFloat()
         drawCircle(col, rad, Offset(x, y))
-    }
-}
-
-private fun DrawScope.drawWeatherParticles(sim: RaceSim, t: Double, pal: Palette, rand: Random) {
-    when (sim.weather) {
-        WeatherType.RAIN -> {
-            for (i in 0 until 150) {
-                val seedX = ((i * 37) % 1000) / 1000f
-                val y = ((t * 900 + i * 53) % (size.height + 200)).toFloat() - 100f
-                val x = ((seedX * size.width + y * 0.35f) % size.width + size.width) % size.width
-                drawLine(
-                    color = pal.particle.copy(alpha = 0.45f),
-                    start = Offset(x, y),
-                    end = Offset(x - 7f, y + 26f),
-                    strokeWidth = 2f,
-                )
-            }
-            drawRect(Color(0xFF5B7FA6).copy(alpha = 0.10f), size = size)
-        }
-        WeatherType.SNOW -> {
-            for (i in 0 until 110) {
-                val seedX = ((i * 61) % 1000) / 1000f
-                val y = ((t * 190 + i * 71) % (size.height + 120)).toFloat() - 60f
-                val x = seedX * size.width + sin(t * 1.2 + i).toFloat() * 26f
-                val r = 1.3f + (i % 4) * 0.8f
-                drawCircle(pal.particle.copy(alpha = 0.75f), r, Offset(((x % size.width) + size.width) % size.width, y))
-            }
-            drawRect(Color.White.copy(alpha = 0.05f), size = size)
-        }
-        WeatherType.WIND -> {
-            for (i in 0 until 60) {
-                val y = ((i * 97 + t * 120) % size.height).toFloat()
-                val x = ((i * 173 + t * 900) % (size.width + 300)).toFloat() - 150f
-                val len = 40f + (i % 5) * 22f
-                drawLine(
-                    color = pal.particle.copy(alpha = 0.22f),
-                    start = Offset(x, y),
-                    end = Offset(x + len, y + 6f),
-                    strokeWidth = 1.4f,
-                )
-            }
-        }
-        WeatherType.CLEAR -> Unit
     }
 }

@@ -219,6 +219,100 @@ class RaceSimTest {
         assertTrue("니트로 증가 ${sim.nitro} > $before", sim.nitro >= before)
     }
 
+
+    // ==================================================================
+    // v0.2.0 회귀: 후방 추돌·프레임 점프(터널링)로 인한 오버랩 통과
+    // ==================================================================
+
+    @Test
+    fun `후방에서 빠르게 오는 차는 프레임 사이를 뚫고 지나가지 않는다`() {
+        // 프레임이 크게 튀는 상황(dt 0.25s). 예전 판정은 프레임 끝 위치만 보아
+        // 앞뒤로 완전히 벗어난(겹침 구간 밖) 경우를 놓쳤다.
+        val sim = RaceSim(
+            TestTracks.straight(20000.0), TestTracks.testCar, WeatherType.CLEAR,
+            TrafficLevel.NORMAL, seed = 31, startSpeed = 30.0, trafficEnabled = false,
+        )
+        val chaser = TrafficVehicle(
+            id = 7001, s = sim.s - 10.0, laneF = 1.0, targetLane = 1, speed = 90.0,
+            kind = TrafficKind.SEDAN, colorSeed = 4,
+        )
+        sim.traffic.add(chaser)
+        var collided = false
+        var steps = 0
+        while (steps < 12 && chaser.s < sim.s + 40.0) {
+            sim.step(0.25, Input())
+            if (sim.collisions > 0) collided = true
+            steps++
+        }
+        assertTrue("프레임 점프 구간에서도 충돌로 잡혀야 한다", collided)
+        assertTrue("후방 추돌로 집계", sim.rearEnds >= 1)
+        assertTrue("차체 손상 ${sim.hp}", sim.hp < 100.0)
+    }
+
+    @Test
+    fun `후방 추돌은 뒤차 속도에 맞춰 앞으로 밀린다`() {
+        val sim = RaceSim(
+            TestTracks.straight(20000.0), TestTracks.testCar, WeatherType.CLEAR,
+            TrafficLevel.NORMAL, seed = 32, startSpeed = 22.0, trafficEnabled = false,
+        )
+        val before = sim.speed
+        sim.traffic.add(
+            TrafficVehicle(
+                id = 7002, s = sim.s - 3.0, laneF = 1.0, targetLane = 1, speed = 34.0,
+                kind = TrafficKind.SUV, colorSeed = 5,
+            )
+        )
+        sim.step(1.0 / 60.0, Input())
+        assertTrue("추돌 판정", sim.rearEnds >= 1)
+        assertTrue("앞으로 밀림 ${sim.speed} > $before", sim.speed > before)
+        assertTrue("내구도 감소", sim.hp < 100.0)
+    }
+
+    @Test
+    fun `다른 차선에서 뒤로 빠져나가는 차는 충돌하지 않는다`() {
+        val sim = RaceSim(
+            TestTracks.straight(20000.0), TestTracks.testCar, WeatherType.CLEAR,
+            TrafficLevel.NORMAL, seed = 33, startSpeed = 30.0, trafficEnabled = false,
+        )
+        // 내 차(가운데 차선) 옆 차선을 빠르게 지나가는 차: 화면에서 겹치지 않는다.
+        sim.traffic.add(
+            TrafficVehicle(
+                id = 7003, s = sim.s - 12.0, laneF = 2.0, targetLane = 2, speed = 62.0,
+                kind = TrafficKind.SEDAN, colorSeed = 6,
+            )
+        )
+        repeat(20) { sim.step(0.25, Input()) }
+        assertEquals("옆 차선 통과는 충돌 아님", 0, sim.collisions)
+        assertEquals("후방 추돌 아님", 0, sim.rearEnds)
+    }
+
+    @Test
+    fun `같은 차선 후방 차를 아주 오래 두어도 겹친 채로 지나가지 않는다`() {
+        // 후방 차가 붙은 뒤에는 반드시 한 번 이상 접촉이 기록되고,
+        // 그 뒤로도 '충돌 없이 내 차 앞으로 통과'하는 일이 없어야 한다.
+        val sim = RaceSim(
+            TestTracks.straight(20000.0), TestTracks.testCar, WeatherType.CLEAR,
+            TrafficLevel.NORMAL, seed = 34, startSpeed = 26.0, trafficEnabled = false,
+        )
+        val chaser = TrafficVehicle(
+            id = 7004, s = sim.s - 18.0, laneF = 1.0, targetLane = 1, speed = 45.0,
+            kind = TrafficKind.VAN, colorSeed = 7,
+        )
+        sim.traffic.add(chaser)
+        var passedWithoutContact = false
+        repeat(400) {
+            val before = sim.collisions
+            sim.step(1.0 / 60.0, Input())
+            if (chaser.s > sim.s + 15.0) {
+                if (before == 0 && sim.collisions == 0 && sim.rearEnds == 0) {
+                    passedWithoutContact = true
+                }
+            }
+        }
+        assertTrue("후방 접촉 기록", sim.rearEnds >= 1 || sim.collisions >= 1)
+        assertTrue("접촉 없이 앞으로 통과하지 않는다", !passedWithoutContact)
+    }
+
     @Test
     fun `시뮬레이션은 결정적이다`() {
         fun trace(): Double {

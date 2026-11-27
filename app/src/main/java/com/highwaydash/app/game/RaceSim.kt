@@ -48,6 +48,9 @@ class TrafficVehicle(
     var changePrep = 0.0
     var cooldown: Double = 2.0 + (colorSeed % 5)
     val blinkerOn: Boolean get() = changing && changePrep <= 0.45
+
+    /** 직전 프레임의 주행 거리. 프레임 사이를 뛰어넘는 충돌(터널링)을 막는 연속 판정에 쓴다. */
+    var prevS: Double = s
 }
 
 enum class ItemType(val label: String) { COIN("코인"), REPAIR("수리"), TURBO("터보") }
@@ -103,6 +106,8 @@ class RaceSim(
     var penaltySeconds = 0.0
         private set
     var collisions = 0
+        private set
+    var rearEnds = 0
         private set
     var nearMisses = 0
         private set
@@ -273,6 +278,7 @@ class RaceSim(
     private fun updateTraffic(dt: Double, oldS: Double) {
         val target = targetTraffic()
         for (t in traffic) {
+            t.prevS = t.s
             t.s += t.speed * dt
             t.cooldown -= dt
             if (!t.changing && t.cooldown <= 0.0) {
@@ -373,30 +379,48 @@ class RaceSim(
         for (t in traffic) {
             val lat = lateralOfLane(t.laneF)
             val dLat = carLat - lat
-            val dS = t.s - s
             val halfSumS = (car.lengthM + t.kind.lengthM) / 2.0
             val halfSumLat = (car.widthM + t.kind.widthM) / 2.0
 
-            val hit = abs(dS) < halfSumS && abs(dLat) < halfSumLat
-            if (hit) {
+            // ---- 연속(swept) 충돌 판정 -------------------------------------------------
+            // 프레임 시작·끝의 상대 거리만 보면, 후방에서 빠르게 따라붙는 차가 한 프레임 사이로
+            // 내 차를 뚫고 지나가 충돌 없이 겹쳐 보이는 버그가 생긴다. 두 점이 모두 떨어져 있어도
+            // 부호가 뒤집혔으면(뚫고 지나감) 접촉으로 본다.
+            val relStart = t.prevS - oldS
+            val relEnd = t.s - s
+            val sGap = min(abs(relStart), abs(relEnd))
+            val crossed = (relStart < 0.0 && relEnd > 0.0) || (relStart > 0.0 && relEnd < 0.0)
+            val touchingS = sGap < halfSumS || crossed
+            if (touchingS && abs(dLat) < halfSumLat) {
                 if (invuln > 0.0) continue
                 val closing = max(0.0, speed - t.speed)
-                damage((5.0 + closing * 0.30) / car.durability)
-                speed = min(speed, t.speed * 0.55 + 2.0)
-                lateralVel += sign(if (dLat == 0.0) 1.0 else dLat) * 2.4
+                // 프레임 시작에 뒤에 있던 차가 따라붙어 닿았다면 후방 추돌이다
+                // (프레임 사이로 뚫고 나와 앞에 있게 된 경우 포함).
+                if (relStart < 0.0) {
+                    // ---- 후방 추돌: 뒤차가 더 빨리 따라붙어 내 차를 밀어낸다.
+                    val rearClosing = max(0.0, t.speed - speed)
+                    damage((4.0 + rearClosing * 0.34 + closing * 0.10) / car.durability)
+                    speed = max(speed, min(t.speed * 1.04, car.topSpeedMps))
+                    lateralVel += sign(if (dLat == 0.0) 1.0 else dLat) * 1.9
+                    rearEnds++
+                    event(EventKind.COLLISION, "${t.kind.label}에 뒤에서 추돌!")
+                } else {
+                    // ---- 앞차 추돌
+                    damage((5.0 + closing * 0.30) / car.durability)
+                    speed = min(speed, t.speed * 0.55 + 2.0)
+                    lateralVel += sign(if (dLat == 0.0) 1.0 else dLat) * 2.4
+                    event(EventKind.COLLISION, "${t.kind.label}와 충돌!")
+                }
                 collisions++
                 combo = 0
                 comboTimeout = 0.0
                 invuln = 0.9
                 shake = 1.0
-                event(EventKind.COLLISION, "${t.kind.label}와 충돌!")
                 continue
             }
 
             // 이번 프레임에 우리가 앞질렀는가?
-            val oldRel = t.s - oldS
-            val newRel = t.s - s
-            if (oldRel > 0.0 && newRel <= 0.0) {
+            if (relStart > 0.0 && relEnd <= 0.0) {
                 val gap = abs(dLat) - halfSumLat
                 if (gap in -0.05..0.95) {
                     nearMisses++
