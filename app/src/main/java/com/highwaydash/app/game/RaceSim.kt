@@ -78,7 +78,7 @@ class RaceSim(
         /** 곡선에서 버틸 수 있는 횡가속(아케이드 값). v = sqrt(GRIP*R). */
         const val LAT_GRIP = 22.0
         const val STEER_BASE = 6.8
-        const val DENSITY_BASE = 12
+        const val DENSITY_BASE = 14
     }
 
     private val rnd = Random(seed)
@@ -92,7 +92,7 @@ class RaceSim(
         private set
     var lateralVel = 0.0
         private set
-    var speed = startSpeed
+    var speed = startSpeed.coerceAtLeast(26.0)
         private set
     var hp = 100.0
         private set
