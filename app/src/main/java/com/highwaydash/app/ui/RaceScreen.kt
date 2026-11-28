@@ -163,15 +163,23 @@ fun RaceScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    HighwayGlView(ctx).also { view ->
+                    // 뷰 생성 자체가 실패해도(EGL 초기화 예외 등) 앱을 죽이지 않고 2D 로 넘긴다.
+                    val view = runCatching { HighwayGlView(ctx) }.getOrNull()
+                    if (view == null) {
+                        val placeholder = android.view.View(ctx)
+                        placeholder.post { glFailed = true }
+                        placeholder
+                    } else {
                         view.onFailure = { glFailed = true }
-                        view.setScene(course, car, paint)
+                        runCatching { view.setScene(course, car, paint) }
+                            .onFailure { glFailed = true }
                         appliedPaint[0] = paint
                         glView = view
+                        view
                     }
                 },
                 update = { view ->
-                    if (appliedPaint[0] != paint) {
+                    if (view is HighwayGlView && appliedPaint[0] != paint) {
                         view.setPaint(paint)
                         appliedPaint[0] = paint
                     }

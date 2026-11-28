@@ -62,7 +62,12 @@ class GlowShaderTest {
         assertTrue("정점 셰이더가 aUv 를 받아야 한다", vs.contains("attribute vec2 aUv"))
         assertTrue("vUv 를 넘겨야 한다", vs.contains("varying vec2 vUv"))
         assertTrue("프래그먼트가 vUv 를 써야 한다", fs.contains("dot(vUv, vUv)"))
-        assertTrue("가장자리에서 사라져야 한다", fs.contains("smoothstep(1.0, 0.25, r2)"))
+        // GLSL ES 1.00 은 edge0 >= edge1 인 smoothstep 을 정의하지 않는다 — 뒤집어 쓴다.
+        assertTrue(
+            "가장자리에서 사라져야 한다(엣지를 뒤집은 smoothstep 금지)",
+            fs.contains("1.0 - smoothstep(0.25, 1.0, r2)"),
+        )
+        assertFalse("엣지가 뒤집힌 smoothstep 은 미정의 동작이다", fs.contains("smoothstep(1.0, 0.25"))
         // 사각형 경계가 남지 않도록 알파가 0 에 가까우면 버린다.
         assertTrue("아주 흐린 조각은 버린다", fs.contains("discard"))
     }

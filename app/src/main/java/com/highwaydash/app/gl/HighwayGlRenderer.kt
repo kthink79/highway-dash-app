@@ -3,6 +3,7 @@ package com.highwaydash.app.gl
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.util.Log
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
@@ -109,21 +110,42 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private var lastNanos = 0L
 
     fun setScene(track: Track, car: CarSpec, paint: PaintSpec) {
-        this.track = track
-        this.car = car
-        this.paint = paint
-        this.sceneDirty = true
-        this.camX = Double.NaN
+        try {
+            this.track = track
+            this.car = car
+            this.paint = paint
+            this.sceneDirty = true
+            this.camX = Double.NaN
+        } catch (t: Throwable) {
+            Log.e(TAG, "장면 설정 실패", t)
+            fail()
+        }
     }
 
     fun setPaint(paint: PaintSpec) {
-        this.paint = paint
-        this.playerDirty = true
+        try {
+            this.paint = paint
+            this.playerDirty = true
+        } catch (t: Throwable) {
+            Log.e(TAG, "도장 설정 실패", t)
+            fail()
+        }
+    }
+
+    /** GL 쪽에서 무엇이 터지든 앱을 죽이지 않고 Compose 쪽 2D 렌더러로 넘긴다. */
+    private fun fail() {
+        failed = true
+        try {
+            onFailure?.invoke()
+        } catch (t: Throwable) {
+            Log.e(TAG, "onFailure 콜백 실패", t)
+        }
     }
 
     // ---------------------------------------------------------------- GL 생명주기
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        if (failed) return
         try {
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
             GLES20.glDepthFunc(GLES20.GL_LEQUAL)
@@ -144,20 +166,38 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 }
             }
             sceneDirty = true
-        } catch (e: Throwable) {
-            failed = true
-            onFailure?.invoke()
+        } catch (t: Throwable) {
+            Log.e(TAG, "GL 초기화 실패 — 2D 폴백으로 전환", t)
+            fail()
         }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        viewW = max(1, width)
-        viewH = max(1, height)
-        GLES20.glViewport(0, 0, viewW, viewH)
+        try {
+            viewW = max(1, width)
+            viewH = max(1, height)
+            GLES20.glViewport(0, 0, viewW, viewH)
+        } catch (t: Throwable) {
+            Log.e(TAG, "뷰포트 설정 실패", t)
+            fail()
+        }
     }
 
+    /**
+     * GLSurfaceView 의 GL 스레드는 onDrawFrame 에서 던진 예외를 그대로 밖으로 던져
+     * 프로세스를 죽인다. 프레임 전체를 감싸 실패하면 2D 폴백([fail])으로 넘긴다.
+     */
     override fun onDrawFrame(gl: GL10?) {
         if (failed) return
+        try {
+            drawFrame()
+        } catch (t: Throwable) {
+            Log.e(TAG, "프레임 렌더 실패 — 2D 폴백으로 전환", t)
+            fail()
+        }
+    }
+
+    private fun drawFrame() {
         val now = System.nanoTime()
         val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
         lastNanos = now
@@ -301,10 +341,14 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         drawParticles(gp, env, st)
     }
 
+    private companion object {
+        const val TAG = "HighwayGlRenderer"
+    }
+
     // ---------------------------------------------------------------- 장면 재구성
 
     private fun rebuildScene(t: Track) {
-        sceneDirty = false
+        sceneDirty = false // 실패해도 매 프레임 재시도하지 않는다(2D 폴백으로 넘어간다).
         val old = scene
         // 정적 장면은 build() 만으로는 GPU 버퍼가 없어 아무것도 그려지지 않는다.
         // 반드시 upload() 까지 호출해 도로·경치·정적 빛무리를 VBO 에 올린다.

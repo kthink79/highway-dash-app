@@ -113,7 +113,7 @@ object Shaders {
                 float up = clamp(refl.y * 0.5 + 0.5, 0.0, 1.0);
                 vec3 sky = mix(uSkyHorizon, uSkyTop, pow(up, 0.85));
                 // 지평선 근처에서 밝게 번지는 빛 띠(도장에 비치는 조명·태양)
-                sky += uSkyHorizon * smoothstep(0.22, 0.0, abs(refl.y)) * 0.65;
+                sky += uSkyHorizon * (1.0 - smoothstep(0.0, 0.22, abs(refl.y))) * 0.65;
                 float fres = pow(1.0 - ndv, 4.0);
                 vec3 h = normalize(normalize(uLightDir) + viewDir);
                 float coat = pow(max(dot(n, h), 0.0), 220.0);
@@ -169,7 +169,9 @@ object Shaders {
         varying vec2 vUv;
         void main() {
             float r2 = dot(vUv, vUv);
-            float fade = exp(-r2 * 3.6) * smoothstep(1.0, 0.25, r2);
+            // GLSL ES 1.00 은 edge0 >= edge1 인 smoothstep 을 정의하지 않는다(기기마다 결과가
+            // 다르다). v0.3.3: (1.0 - smoothstep(0.25, 1.0, r2)) 로 뒤집어 쓴다.
+            float fade = exp(-r2 * 3.6) * (1.0 - smoothstep(0.25, 1.0, r2));
             float a = vColor.a * fade;
             if (a < 0.002) discard;
             // 중심 심지(core)를 살짝 밝게 — 뿌연 원이 아니라 빛처럼 보이게 한다.
@@ -204,7 +206,7 @@ object Shaders {
             float t = clamp(ndc.y * 0.5 + 0.5, 0.0, 1.0);
             vec3 col = mix(uHorizon, uTop, pow(t, 0.85));
             // 지평선 근처 따뜻한 빛 번짐
-            float glow = smoothstep(0.55, 0.0, abs(ndc.y + 0.02));
+            float glow = 1.0 - smoothstep(0.0, 0.55, abs(ndc.y + 0.02));
             col += uSunColor * glow * 0.35;
             // 별(밤)
             vec2 sp = floor((ndc + 1.0) * 220.0);
@@ -212,8 +214,8 @@ object Shaders {
             col += vec3(star) * uNight * smoothstep(0.05, 0.5, ndc.y);
             // 태양/달
             float d = length((ndc - uSunScreen) * vec2(1.0, 1.6));
-            col += uSunColor * smoothstep(0.11, 0.02, d) * 1.2;
-            col += uSunColor * smoothstep(0.40, 0.05, d) * 0.22;
+            col += uSunColor * (1.0 - smoothstep(0.02, 0.11, d)) * 1.2;
+            col += uSunColor * (1.0 - smoothstep(0.05, 0.40, d)) * 0.22;
             gl_FragColor = vec4(col, 1.0);
         }
     """
