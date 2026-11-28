@@ -29,6 +29,34 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * v0.3.5: Compose `Constraints` 는 폭·높이를 비트로 묶어 표현하므로 담을 수 있는 최대 크기가
+ * 262,143 미만이다. 그 이상을 넘기면 `IllegalArgumentException: Can't represent a size of N in
+ * Constraints` 로 앱이 즉시 죽는다. HUD 텍스트 측정 폭을 이 한계보다 넉넉히 아래로 클램프한다
+ * (실제 HUD 폭은 수백 px 이라 잘림 없이 그대로 그려진다).
+ */
+internal const val TEXT_MAX_WIDTH_PX_LIMIT: Int = 65_535
+
+/** 폭 제한 없음(무제한)을 뜻하는 값. Compose `Constraints.Infinity` 와 같은 `Int.MAX_VALUE` 다. */
+internal const val TEXT_WIDTH_UNBOUNDED: Int = Int.MAX_VALUE
+
+/**
+ * 텍스트 측정 폭(px)을 Compose `Constraints` 가 예외 없이 받아들이는 정수 폭으로 변환한다.
+ *
+ * - 무한대·NaN: 무제한([TEXT_WIDTH_UNBOUNDED])
+ * - 그 외: 1..[TEXT_MAX_WIDTH_PX_LIMIT] 로 클램프 (0·음수도 1 로 올린다)
+ */
+internal fun clampTextMaxWidthPx(maxWidth: Float): Int {
+    if (!maxWidth.isFinite()) return TEXT_WIDTH_UNBOUNDED
+    return maxWidth.toInt().coerceIn(1, TEXT_MAX_WIDTH_PX_LIMIT)
+}
+
+/** [drawSmallText] 가 쓰는 측정 제약. 폭 제한이 없으면 `Constraints()`(무제한)를 그대로 쓴다. */
+internal fun textMeasureConstraints(maxWidth: Float): Constraints {
+    val maxWidthPx = clampTextMaxWidthPx(maxWidth)
+    return if (maxWidthPx == TEXT_WIDTH_UNBOUNDED) Constraints() else Constraints(maxWidth = maxWidthPx)
+}
+
+/**
  * 우상단 내비게이션 미니맵 (v0.2.0).
  *
  * 단순 미니레이더를 대체한다. 실제 코스 폴리라인(커브 포함)·내 차 화살표·목적지 깃발·
@@ -328,10 +356,9 @@ private fun DrawScope.drawSmallText(
     color: Color,
     bold: Boolean,
     alignEnd: Boolean = false,
-    maxWidth: Float = 1_000_000f,
+    maxWidth: Float = Float.POSITIVE_INFINITY,
 ) {
     if (!x.isFinite() || !y.isFinite() || !sizeSp.isFinite()) return
-    val safeMax = if (maxWidth.isFinite()) maxWidth else 1_000_000f
     val layout = textMeasurer.measure(
         text = AnnotatedString(text),
         style = TextStyle(
@@ -341,7 +368,7 @@ private fun DrawScope.drawSmallText(
         ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        constraints = Constraints(maxWidth = safeMax.toInt().coerceIn(1, 1_000_000)),
+        constraints = textMeasureConstraints(maxWidth),
     )
     val dx = if (alignEnd) x - layout.size.width else x
     val dy = min(y, size.height - layout.size.height - 1f).coerceAtLeast(0f)

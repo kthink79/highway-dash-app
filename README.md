@@ -1,4 +1,4 @@
-# 하이웨이 대시 (Highway Dash) v0.3.4
+# 하이웨이 대시 (Highway Dash) v0.3.5
 
 실제 도로를 달리는 종방향(탑다운) 회피 레이싱 데모 — Kotlin + Jetpack Compose.
 
@@ -20,6 +20,12 @@
 - 진행바·도로 표지판.
 
 ## 변경 이력
+- **v0.3.5**: 미니맵 HUD 텍스트를 그리다 앱이 죽던 크래시 수정 — v0.3.4 의 전역 크래시 리포터가 잡은
+  `IllegalArgumentException: Can't represent a size of 1000000 in Constraints`
+  (`NavMapRenderer.kt` `drawSmallText`) 원인 제거. Compose `Constraints` 는 폭·높이를 비트로 묶어
+  표현해 262,143 이상을 담지 못하므로, 텍스트 측정 폭을 65,535px 로 클램프하고 제한이 없으면
+  `Constraints()`(무제한)를 쓰도록 바꿨다. 순수 JVM 단위 테스트(TextConstraintsTest)로 1,000,000·무한대·
+  NaN·음수 등 비정상 폭에서도 예외가 없음을 검증한다.
 - **v0.3.4**: (1) "출발" 을 누르면 앱이 종료되던 문제 — EGL 구성 선택을 v0.3.1 실기에서 검증된
   `setEGLConfigChooser(8,8,8,8,16,0)` 으로 복원(v0.3.2 의 4x MSAA 구성 선택 제거, 3D 그래픽 요소는 유지),
   (2) 전역 크래시 리포터 — 미처리 예외의 스레드·예외·스택 상단 15줄을 저장하고 다음 실행 때 복사/닫기
