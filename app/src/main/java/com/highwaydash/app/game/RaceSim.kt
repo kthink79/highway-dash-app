@@ -8,6 +8,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** 한 프레임의 조작 입력. steer -1(좌) ~ +1(우). */
@@ -19,7 +20,7 @@ data class Input(
 
 enum class RaceStatus { RUNNING, TOWING, FINISHED }
 
-enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW }
+enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW, LANE }
 
 enum class TrafficKind(
     val label: String,
@@ -70,12 +71,16 @@ class RoadItem(
  */
 class RaceSim(
     val track: Track,
-    val car: CarSpec,
+    baseCar: CarSpec,
     val weather: WeatherType,
     val trafficLevel: TrafficLevel,
     seed: Long = 20261127L,
     startSpeed: Double = 24.0,
     private val trafficEnabled: Boolean = true,
+    /** v0.3.0: 선택한 드라이버. 패시브가 물리·보상에 반영된다. */
+    val driver: DriverSpec = DriverRoster.NONE,
+    /** v0.3.0: 차량 성능 튜닝. */
+    tuning: Tuning = Tuning.STOCK,
 ) {
     companion object {
         /** 곡선에서 버틸 수 있는 횡가속(아케이드 값). v = sqrt(GRIP*R). */
@@ -87,6 +92,17 @@ class RaceSim(
     private val rnd = Random(seed)
     private var windPhase = rnd.nextDouble() * 2 * PI
 
+    /** 튜닝이 적용된 실제 차량 성능. UI·결과도 이 값을 쓴다. */
+    val tuning: Tuning = tuning
+    val car: CarSpec = TuningMath.apply(baseCar, tuning)
+
+    /** 레나 패시브를 반영한 최대 내구도(기본 100, +30%면 130). */
+    val maxHp: Double = 100.0 * driver.durabilityMul
+
+    /** 드라이버 패시브까지 반영한 현재 노면 접지력. 테스트·HUD 검증용. */
+    val effectiveGrip: Double
+        get() = weather.grip * car.handling * car.grip * (1.0 + driver.gripBonusFor(weather))
+
     var status: RaceStatus = RaceStatus.RUNNING
         private set
     var s = 0.0
@@ -97,7 +113,7 @@ class RaceSim(
         private set
     var speed = startSpeed.coerceAtLeast(26.0)
         private set
-    var hp = 100.0
+    var hp = maxHp
         private set
     var nitro = 0.45
         private set
@@ -115,8 +131,12 @@ class RaceSim(
         private set
     var bestCombo = 0
         private set
-    var coins = 0
-        private set
+
+    private var coinItems = 0
+    private var coinCredit = 0.0
+
+    /** 획득 코인(아이템 + 아슬아슬 추월 보너스). 세라는 추월 코인이 1.5배다. */
+    val coins: Int get() = coinItems + coinCredit.toInt()
     var tows = 0
         private set
     var topSpeed = 0.0
@@ -158,11 +178,20 @@ class RaceSim(
     val progress: Double get() = (s / track.length).coerceIn(0.0, 1.0)
     val remaining: Double get() = (track.length - s).coerceAtLeast(0.0)
     val speedKmh: Double get() = speed * 3.6
-    val playableHalfWidth: Double get() = track.width / 2.0 - car.widthM / 2.0 - 0.25
+
+    /** 현재 위치의 실제 차선 수(테이퍼 구간에서는 소수). */
+    val lanesNow: Double get() = track.lanesAt(s)
+
+    /** 현재 위치의 주행 가능 반폭(m). 차선이 넓어지면 같이 넓어진다. */
+    val playableHalfWidth: Double get() = playableHalfWidthAt(s)
+
+    fun playableHalfWidthAt(atS: Double): Double =
+        track.halfWidthAt(atS) - car.widthM / 2.0 - 0.25
+
     val totalTime: Double get() = elapsed + penaltySeconds
 
-    fun lateralOfLane(laneF: Double): Double =
-        -track.width / 2.0 + track.laneWidthM * (laneF + 0.5)
+    fun lateralOfLane(laneF: Double, atS: Double = s): Double =
+        track.laneCenterAt(laneF, atS)
 
     private fun targetTraffic(): Int = (DENSITY_BASE * trafficLevel.density).toInt()
 
@@ -194,18 +223,18 @@ class RaceSim(
         elapsed += dt
         invuln = max(0.0, invuln - dt)
         wallCooldown = max(0.0, wallCooldown - dt)
-        val grip = weather.grip * car.handling
+        val grip = effectiveGrip
 
         // ---- 종방향 (자동 가속 + 브레이크/니트로)
         var vMax = car.topSpeedMps
         nitroActive = input.nitro && nitro > 0.001 && speed > 4.0
         if (nitroActive) {
-            nitro = max(0.0, nitro - dt * 0.34)
-            vMax *= 1.12
+            nitro = max(0.0, nitro - dt * 0.34 * car.nitroDrain)
+            vMax *= 1.0 + 0.12 * car.nitroBoost
         }
         val tractionFactor = 0.72 + 0.28 * grip
         var accel = car.accel * tractionFactor * (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
-        if (nitroActive) accel += 7.8
+        if (nitroActive) accel += 7.8 * car.nitroBoost
         if (input.brake > 0.0) accel -= 11.5 * grip * input.brake
         accel -= 0.22
         speed = (speed + accel * dt).coerceIn(0.0, vMax)
@@ -237,14 +266,14 @@ class RaceSim(
         // 측풍은 조향과 별개로 차체를 직접 옆으로 민다(카운터 스티어 필요).
         lateral += windNow * 0.55 * dt
 
-        // ---- 가드레일
-        val limit = playableHalfWidth
+        // ---- 가드레일 (그 지점의 실제 도로 반폭을 쓴다: 차선이 늘면 주행 폭도 는다)
+        val limit = playableHalfWidthAt(s)
         if (abs(lateral) > limit) {
             lateral = sign(lateral) * limit
             val impact = abs(lateralVel)
             lateralVel = -lateralVel * 0.2
             if (wallCooldown <= 0.0) {
-                damage(3.0 + impact * 1.4)
+                damage((3.0 + impact * 1.4) / car.durability)
                 speed *= 0.90
                 shake = max(shake, 0.32)
                 wallCooldown = 0.4
@@ -254,6 +283,9 @@ class RaceSim(
 
         val oldS = s
         s += speed * dt
+
+        // ---- 차선 변화 안내(합류·축소)
+        updateLaneAwareness()
 
         // ---- 교통/아이템
         updateTraffic(dt, oldS)
@@ -273,6 +305,25 @@ class RaceSim(
         }
     }
 
+    // ------------------------------------------------------------------ 차선 변화
+
+    private val announcedLaneChanges = HashSet<Long>()
+
+    /** 다가오는 차선 감소·합류를 한 번만 알린다. 표지판·노면 화살표와 같은 지점이다. */
+    private fun updateLaneAwareness() {
+        val tr = track.laneTransitionNear(s, 130.0) ?: return
+        val key = (tr.s * 10).toLong()
+        if (!announcedLaneChanges.add(key)) return
+        if (tr.narrows) {
+            event(
+                EventKind.LANE,
+                "차선 감소 · ${tr.fromLanes.toInt()}→${tr.toLanes.toInt()}차선 합류",
+            )
+        } else if (tr.widens) {
+            event(EventKind.LANE, "차선 증가 · ${tr.toLanes.toInt()}차선 구간")
+        }
+    }
+
     // ------------------------------------------------------------------ 교통
 
     private fun updateTraffic(dt: Double, oldS: Double) {
@@ -281,6 +332,17 @@ class RaceSim(
             t.prevS = t.s
             t.s += t.speed * dt
             t.cooldown -= dt
+            // 차선이 줄어드는 구간에서는 남은 차로로 합류한다(도로 폭도 같이 줄어든다).
+            val maxLane = (track.laneCountAt(t.s) - 1).coerceAtLeast(0)
+            if (t.targetLane > maxLane) t.targetLane = maxLane
+            if (t.laneF > maxLane + 1e-6) {
+                t.laneF = max(maxLane.toDouble(), t.laneF - 0.9 * dt)
+                if (!t.changing) {
+                    t.changing = true
+                    t.changePrep = 0.35
+                    t.targetLane = maxLane
+                }
+            }
             if (!t.changing && t.cooldown <= 0.0) {
                 maybeChangeLane(t)
             }
@@ -316,7 +378,7 @@ class RaceSim(
 
     private fun spawnOne(atS: Double): Boolean {
         if (atS > s + 1200.0) return false
-        val lanes = track.lanes
+        val lanes = track.laneCountAt(atS).coerceAtLeast(1)
         val lane = rnd.nextInt(lanes)
         // 같은 차선에 겹치는 차가 있으면 건너뛴다.
         for (t in traffic) {
@@ -347,7 +409,7 @@ class RaceSim(
     }
 
     private fun maybeChangeLane(t: TrafficVehicle) {
-        val lanes = track.lanes
+        val lanes = track.laneCountAt(t.s).coerceAtLeast(1)
         if (lanes < 2) return
         val rushBonus = if (trafficLevel == TrafficLevel.RUSH) 0.09 else 0.0
         val chance = 0.08 + rushBonus
@@ -427,7 +489,10 @@ class RaceSim(
                     combo = min(combo + 1, 30)
                     bestCombo = max(bestCombo, combo)
                     comboTimeout = 5.0
-                    nitro = min(1.0, nitro + 0.12 + min(0.05 * combo, 0.25))
+                    // 카이 패시브: 추월 직후 니트로 충전이 25% 빠르다.
+                    nitro = min(1.0, nitro + (0.12 + min(0.05 * combo, 0.25)) * driver.nitroMul)
+                    // 세라 패시브: 추월 코인 보너스 1.5배(기본 2회당 1코인).
+                    coinCredit += 0.5 * driver.nearMissCoinMul
                     event(EventKind.NEAR_MISS, if (combo > 1) "아슬아슬 추월 ×$combo" else "아슬아슬 추월!")
                 }
             }
@@ -448,8 +513,8 @@ class RaceSim(
 
     private fun updateItems() {
         while (itemCursor < s + 900.0) {
-            val lane = rnd.nextInt(track.lanes)
-            val lat = lateralOfLane(lane.toDouble())
+            val lane = rnd.nextInt(track.laneCountAt(itemCursor).coerceAtLeast(1))
+            val lat = lateralOfLane(lane.toDouble(), itemCursor)
             val roll = rnd.nextInt(100)
             when {
                 roll < 8 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.REPAIR))
@@ -469,13 +534,15 @@ class RaceSim(
             if (abs(item.s - s) < 4.5 && abs(item.lateral - lateral) < 2.0) {
                 when (item.type) {
                     ItemType.COIN -> {
-                        coins++
-                        nitro = min(1.0, nitro + 0.06)
+                        coinItems++
+                        nitro = min(1.0, nitro + 0.06 * driver.nitroMul)
                         event(EventKind.COIN, "코인 +1")
                     }
                     ItemType.REPAIR -> {
-                        hp = min(100.0, hp + 25.0)
-                        event(EventKind.REPAIR, "수리 +25")
+                        // 레나 패시브: 수리 효율 +30%, 최대 내구도 +30%.
+                        val heal = 25.0 * driver.durabilityMul
+                        hp = min(maxHp, hp + heal)
+                        event(EventKind.REPAIR, "수리 +${heal.roundToInt()}")
                     }
                     ItemType.TURBO -> {
                         nitro = min(1.0, nitro + 0.4)
@@ -496,11 +563,11 @@ class RaceSim(
     /** 화면 흔들림·파티클용: 지금 속도에서 예상되는 횡가속 비율(0~1+). */
     fun curveLoad(): Double {
         val k = abs(track.poseAt(s).curvature)
-        return (speed * speed * k) / (LAT_GRIP * weather.grip * car.handling)
+        return (speed * speed * k) / (LAT_GRIP * effectiveGrip)
     }
 
     fun stoppingDistance(): Double {
-        val decel = 11.5 * weather.grip * car.handling
+        val decel = 11.5 * effectiveGrip
         return speed * speed / (2 * decel)
     }
 
@@ -511,7 +578,7 @@ class RaceSim(
         while (d < lookAheadM && ss < track.length) {
             val k = abs(track.poseAt(ss).curvature)
             if (k > 1e-5) {
-                val v = sqrt(LAT_GRIP * weather.grip * car.handling / k)
+                val v = sqrt(LAT_GRIP * effectiveGrip / k)
                 limit = min(limit, v)
             }
             d += 15.0

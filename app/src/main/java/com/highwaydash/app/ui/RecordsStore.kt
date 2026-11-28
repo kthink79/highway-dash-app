@@ -1,6 +1,9 @@
 package com.highwaydash.app.ui
 
 import android.content.Context
+import com.highwaydash.app.game.CoinRules
+import com.highwaydash.app.game.GarageCodec
+import com.highwaydash.app.game.GarageState
 import com.highwaydash.app.game.RaceResult
 
 data class RaceRecord(
@@ -14,6 +17,8 @@ data class RaceRecord(
     val carName: String,
     val score: Int,
     val recordedAt: Long,
+    /** v0.3.0: 주행한 드라이버. 기록 카드에 표시한다. */
+    val driverName: String = "",
 )
 
 /** 코스별 최고 기록 저장. SharedPreferences 한 곳에 "키|값" 줄로 보관한다. */
@@ -42,6 +47,7 @@ class RecordStore(context: Context) {
                         carName = result.carName,
                         score = result.score,
                         recordedAt = result.recordedAt,
+                        driverName = result.driverName,
                     )
                 )
             ).apply()
@@ -65,12 +71,31 @@ class RecordStore(context: Context) {
         prefs.edit().putString("lastCar", id).apply()
     }
 
+    // ---------------------------------------------------------------- v0.3.0 코인·차고
+
+    /** 영구 저장된 코인·튜닝·외관·드라이버 상태. */
+    fun garage(): GarageState = GarageCodec.decode(prefs.getString(KEY_GARAGE, null))
+
+    fun saveGarage(state: GarageState) {
+        prefs.edit().putString(KEY_GARAGE, GarageCodec.encode(state)).apply()
+    }
+
+    /** 주행 결과로 코인을 지급하고 갱신된 상태를 돌려준다. */
+    fun awardRun(result: RaceResult): Pair<GarageState, Int> {
+        val next = garage()
+        val reward = CoinRules.runReward(result)
+        val updated = next.award(reward)
+        saveGarage(updated)
+        return updated to reward
+    }
+
     private fun key(trackId: String) = "rec_$trackId"
 
     private fun encode(r: RaceRecord): String = listOf(
         r.trackId, r.trackLabel, r.fromName, r.toName,
         "%.2f".format(r.timeSeconds), r.grade, r.nearMisses.toString(),
         r.carName, r.score.toString(), r.recordedAt.toString(),
+        r.driverName,
     ).joinToString("\u0001")
 
     private fun decode(raw: String?): RaceRecord? {
@@ -89,7 +114,12 @@ class RecordStore(context: Context) {
                 carName = p[7],
                 score = p[8].toInt(),
                 recordedAt = p[9].toLong(),
+                driverName = p.getOrNull(10) ?: "",
             )
         }.getOrNull()
+    }
+
+    companion object {
+        private const val KEY_GARAGE = "garage_v3"
     }
 }

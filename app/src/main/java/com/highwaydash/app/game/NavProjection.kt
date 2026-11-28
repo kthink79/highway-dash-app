@@ -43,10 +43,11 @@ object NavProjection {
         lateral: Double,
         aheadM: Double = 420.0,
         behindM: Double = 90.0,
-        pxPerMeter: Float = 0.55f,
+        pxPerMeter: Float = 0.42f,
         anchorX: Float = 0f,
         anchorY: Float = 0f,
         stepM: Double = 8.0,
+        smooth: Boolean = true,
     ): List<MapPoint> {
         val base = track.poseAt(s)
         val fx = sin(base.heading)
@@ -82,7 +83,32 @@ object NavProjection {
                 s = track.length,
             )
         )
-        return out
+        return if (smooth) smoothPath(out) else out
+    }
+
+    /**
+     * 미니맵 폴리라인을 부드럽게 만든다(v0.3.0).
+     *
+     * 축척을 줄여 넓은 구간을 그리면 3m 간격 점이 성글어져 코너가 각지게 보인다.
+     * Chaikin 모서리 깎기로 점을 추가하면서 곡선을 완만하게 잇는다. 양 끝점과
+     * 각 점의 s는 유지하므로 커브 안내·차량 위치 계산에는 영향이 없다.
+     */
+    fun smoothPath(points: List<MapPoint>, iterations: Int = 2): List<MapPoint> {
+        if (points.size < 3) return points
+        var cur = points
+        repeat(iterations.coerceIn(1, 3)) {
+            val out = ArrayList<MapPoint>(cur.size * 2)
+            out.add(cur.first())
+            for (i in 0 until cur.size - 1) {
+                val a = cur[i]
+                val b = cur[i + 1]
+                out.add(MapPoint(a.x * 0.75f + b.x * 0.25f, a.y * 0.75f + b.y * 0.25f, a.s + (b.s - a.s) * 0.25))
+                out.add(MapPoint(a.x * 0.25f + b.x * 0.75f, a.y * 0.25f + b.y * 0.75f, a.s + (b.s - a.s) * 0.75))
+            }
+            out.add(cur.last())
+            cur = out
+        }
+        return cur
     }
 
     /** 한 점([s], [lat])을 플레이어([baseS], [baseLat]) 기준 미니맵 좌표(x 오른쪽, y 위)로. */

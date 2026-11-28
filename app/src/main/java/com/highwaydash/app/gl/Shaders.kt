@@ -1,0 +1,172 @@
+package com.highwaydash.app.gl
+
+/**
+ * v0.3.0 OpenGL ES 2.0 셰이더 모음.
+ *
+ * - LIT: 노면·차체·건물·경치 공용. 재질 플래그로 아스팔트 노이즈/젖은 노면 반사,
+ *   창문 불빛(건물), 유리 반사, 수면 물결을 한 번에 처리한다.
+ * - GLOW: 헤드라이트·네온·브레이크등·스피드 라인 같은 가산 혼합 빛.
+ * - SKY: 화면 전체 하늘 그라데이션 + 지평선 광원 + 별.
+ */
+object Shaders {
+
+    const val LIT_VS = """
+        uniform mat4 uMVP;
+        uniform mat4 uModel;
+        uniform vec3 uCamera;
+        attribute vec3 aPos;
+        attribute vec3 aNormal;
+        attribute vec3 aColor;
+        attribute float aFlag;
+        varying vec3 vNormal;
+        varying vec3 vColor;
+        varying float vFlag;
+        varying vec3 vWorld;
+        varying float vDist;
+        void main() {
+            vec4 wp = uModel * vec4(aPos, 1.0);
+            vWorld = wp.xyz;
+            vNormal = normalize(mat3(uModel) * aNormal);
+            vColor = aColor;
+            vFlag = aFlag;
+            vDist = length(wp.xyz - uCamera);
+            gl_Position = uMVP * wp;
+        }
+    """
+
+    const val LIT_FS = """
+        precision mediump float;
+        uniform vec3 uFogColor;
+        uniform float uFogStart;
+        uniform float uFogEnd;
+        uniform vec3 uLightDir;
+        uniform vec3 uCamera;
+        uniform float uWet;
+        uniform float uNight;
+        varying vec3 vNormal;
+        varying vec3 vColor;
+        varying float vFlag;
+        varying vec3 vWorld;
+        varying float vDist;
+
+        float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        }
+
+        void main() {
+            vec3 n = normalize(vNormal);
+            vec3 viewDir = normalize(uCamera - vWorld);
+            vec3 base = vColor;
+            float emissive = 0.0;
+
+            if (vFlag > 0.5 && vFlag < 1.5) {
+                // ---- 아스팔트: 자갈 노이즈 + 차선 방향 미세 줄무늬
+                float grain = hash(floor(vWorld.xz * 7.0)) * 0.16 + hash(floor(vWorld.xz * 31.0)) * 0.06;
+                base *= (0.86 + grain);
+                // 젖은 노면: 하이라이트가 길게 늘어난 반사광
+                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                float spec = pow(max(dot(n, h), 0.0), 60.0);
+                base += vec3(spec) * uWet * 1.9;
+                // 물웅덩이(젖은 노면) 얼룩
+                float puddle = smoothstep(0.72, 0.95, hash(floor(vWorld.xz * 0.8)));
+                base += vec3(0.05, 0.07, 0.10) * puddle * uWet;
+            } else if (vFlag > 1.5 && vFlag < 2.5) {
+                // ---- 발광(표지판·가로등·건물 불빛·차선)
+                emissive = 1.0;
+            } else if (vFlag > 2.5 && vFlag < 3.5) {
+                // ---- 건물: 절차적 창문 그리드
+                float floorY = floor(vWorld.y / 3.1);
+                float winY = fract(vWorld.y / 3.1);
+                float lateral = (abs(vNormal.x) > 0.5) ? vWorld.z : vWorld.x;
+                float winX = fract(lateral / 4.4);
+                float lit = step(0.42, hash(vec2(floorY, floor(lateral / 4.4))));
+                float window = step(0.22, winY) * step(winY, 0.76) * step(0.18, winX) * step(winX, 0.72);
+                vec3 warm = mix(vec3(1.0, 0.80, 0.46), vec3(0.62, 0.82, 1.0), hash(vec2(floorY, 3.0)));
+                base += warm * window * lit * (0.55 + 0.45 * uNight);
+                base *= 0.72;
+            } else if (vFlag > 3.5 && vFlag < 4.5) {
+                // ---- 유리: 어둡고 강한 반사
+                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                float spec = pow(max(dot(n, h), 0.0), 90.0);
+                base = mix(base * 0.35, vec3(0.55, 0.68, 0.82), 0.24);
+                base += vec3(spec) * 1.15;
+                emissive = 0.0;
+            } else if (vFlag > 4.5) {
+                // ---- 수면: 잔물결 + 반사
+                float ripple = sin(vWorld.x * 0.55 + vWorld.z * 0.9) * 0.5 + 0.5;
+                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                float spec = pow(max(dot(n, h), 0.0), 24.0);
+                base += vec3(0.10, 0.14, 0.20) * ripple;
+                base += vec3(1.0, 0.86, 0.62) * spec * 0.85;
+                emissive = 0.12;
+            }
+
+            float diff = max(dot(n, normalize(uLightDir)), 0.0);
+            vec3 lit = base * (0.36 + 0.64 * diff);
+            lit = mix(lit, base * 1.45, emissive);
+            float fog = clamp((vDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
+            fog = fog * fog;
+            vec3 col = mix(lit, uFogColor, fog);
+            gl_FragColor = vec4(col, 1.0);
+        }
+    """
+
+    const val GLOW_VS = """
+        uniform mat4 uMVP;
+        attribute vec3 aPos;
+        attribute vec4 aColor;
+        varying vec4 vColor;
+        void main() {
+            vColor = aColor;
+            gl_Position = uMVP * vec4(aPos, 1.0);
+        }
+    """
+
+    const val GLOW_FS = """
+        precision mediump float;
+        varying vec4 vColor;
+        void main() {
+            gl_FragColor = vec4(vColor.rgb, vColor.a);
+        }
+    """
+
+    const val SKY_VS = """
+        uniform vec3 uHorizon;
+        attribute vec3 aPos;
+        varying vec3 vNd;
+        void main() {
+            vNd = aPos;
+            gl_Position = vec4(aPos.xy, 0.9999, 1.0);
+        }
+    """
+
+    const val SKY_FS = """
+        precision mediump float;
+        uniform vec3 uTop;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunColor;
+        uniform vec2 uSunScreen;
+        uniform float uNight;
+        varying vec3 vNd;
+        float hash(vec2 p) {
+            return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        }
+        void main() {
+            vec2 ndc = vNd.xy;
+            float t = clamp(ndc.y * 0.5 + 0.5, 0.0, 1.0);
+            vec3 col = mix(uHorizon, uTop, pow(t, 0.85));
+            // 지평선 근처 따뜻한 빛 번짐
+            float glow = smoothstep(0.55, 0.0, abs(ndc.y + 0.02));
+            col += uSunColor * glow * 0.35;
+            // 별(밤)
+            vec2 sp = floor((ndc + 1.0) * 220.0);
+            float star = step(0.9975, hash(sp));
+            col += vec3(star) * uNight * smoothstep(0.05, 0.5, ndc.y);
+            // 태양/달
+            float d = length((ndc - uSunScreen) * vec2(1.0, 1.6));
+            col += uSunColor * smoothstep(0.11, 0.02, d) * 1.2;
+            col += uSunColor * smoothstep(0.40, 0.05, d) * 0.22;
+            gl_FragColor = vec4(col, 1.0);
+        }
+    """
+}

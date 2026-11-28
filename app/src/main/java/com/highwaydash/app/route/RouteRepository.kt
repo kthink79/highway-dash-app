@@ -58,7 +58,7 @@ class RouteRepository {
                 toName = to.name,
                 courses = built,
                 source = RouteSource.LIVE,
-                note = if (built.size >= 3) "실시간 도로 경로(OSRM)로 코스 3개를 만들었습니다."
+                note = if (built.size >= 3) "실시간 도로 경로(OSRM)·실제 차선(OSM)으로 코스 3개를 만들었습니다."
                 else "실시간 경로 ${built.size}개로 구성했습니다.",
             )
         } else {
@@ -91,17 +91,154 @@ class RouteRepository {
             attempt++
         }
 
+        // ---- 실제 차선 수 보강 (OpenStreetMap Overpass, 4초 예산) -----------------
+        // OSRM steps에는 lanes 태그가 없으므로, 같은 회랑의 OSM 도로 태그를 한 번만 조회해
+        // 모든 대안 코스에 비율로 나눠 넣는다. 실패하면 OSRM 속도 추정값을 그대로 쓴다.
+        val osm = runCatching { fetchLaneTags(base.first()) }.getOrDefault(emptyList())
+
         return list
             .sortedBy { it.distanceMeters }
             .take(3)
-            .mapIndexed { index, g -> g.copy(id = "live-${from.name}-${to.name}#${index + 1}", label = "코스 ${index + 1}") }
+            .mapIndexed { index, g ->
+                val merged = mergeLaneSamples(g.laneSamples, osm, g.distanceMeters)
+                g.copy(
+                    id = "live-${from.name}-${to.name}#${index + 1}",
+                    label = "코스 ${index + 1}",
+                    laneSamples = merged,
+                )
+            }
+    }
+
+    private data class OsmLane(val fraction: Double, val lanes: Int, val label: String)
+
+    /**
+     * OSRM step(구간)마다 실제 차선 수를 추정한다.
+     * steps의 구간 속도(거리/시간)와 도로 등급을 쓰고, 나들목·분기 이름이 있으면
+     * 합류 차로가 붙는 것으로 본다. 정확도는 OSM 태그보다 낯지만,
+     * 태그가 없는 지방도에서도 차선 변화가 자연스럽게 생긴다.
+     */
+    private fun laneSamplesFromSteps(route: JSONObject): List<LaneSample> {
+        val legs = route.optJSONArray("legs") ?: return emptyList()
+        val out = ArrayList<LaneSample>()
+        var cumulative = 0.0
+        for (l in 0 until legs.length()) {
+            val leg = legs.optJSONObject(l) ?: continue
+            val legSpeed = meanSpeedOfLeg(leg)
+            for (s in 0 until (leg.optJSONArray("steps")?.length() ?: 0)) {
+                val step = leg.optJSONArray("steps")?.optJSONObject(s) ?: continue
+                val dist = step.optDouble("distance", 0.0)
+                if (dist <= 0.0) continue
+                val dur = step.optDouble("duration", 0.0)
+                val kmh = if (dur > 0.5) dist / dur * 3.6 else legSpeed
+                val name = step.optString("name")
+                val ref = step.optString("ref")
+                val lanes = estimateLanes(kmh, name, ref)
+                val label = listOf(ref, name).filter { it.isNotBlank() }.joinToString(" ").take(24)
+                out.add(LaneSample(cumulative, lanes.toDouble(), LaneSource.OSRM, label))
+                cumulative += dist
+            }
+        }
+        return out
+    }
+
+    private fun estimateLanes(kmh: Double, name: String, ref: String): Int {
+        var lanes = RoadClass.fromSpeed(kmh).lanes
+        if (kmh >= 88.0) lanes += 1
+        if (kmh < 34.0) lanes -= 1
+        val text = (name + " " + ref).lowercase()
+        if (text.contains("ic") || text.contains("jc") || text.contains("나들목") || text.contains("분기")) {
+            lanes += 1
+        }
+        return lanes.coerceIn(2, 6)
+    }
+
+    private fun meanSpeedOfLeg(leg: JSONObject): Double {
+        val ann = leg.optJSONObject("annotation") ?: return 55.0
+        val speed = ann.optJSONArray("speed") ?: return 55.0
+        val dist = ann.optJSONArray("distance") ?: return 55.0
+        var sumW = 0.0
+        var sum = 0.0
+        val n = min(speed.length(), dist.length())
+        for (i in 0 until n) {
+            val v = speed.optDouble(i, 0.0)
+            val w = dist.optDouble(i, 0.0)
+            if (v <= 0.0 || w <= 0.0) continue
+            sumW += w
+            sum += v * w
+        }
+        return if (sumW > 0.0) (sum / sumW) * 3.6 else 55.0
+    }
+
+    /**
+     * OSM `lanes` 태그를 경로 전체에 걸쳐 몇 지점만 조회한다(최대 4초).
+     * 조회 지점은 경로를 8등분한 곳이며, 실패한 지점은 건너뛴다.
+     */
+    private fun fetchLaneTags(route: RouteGeometry): List<OsmLane> {
+        val pts = route.points
+        if (pts.size < 2) return emptyList()
+        val deadline = System.currentTimeMillis() + 4000L
+        val out = ArrayList<OsmLane>()
+        val probes = 8
+        for (k in 0 until probes) {
+            if (System.currentTimeMillis() > deadline) break
+            val idx = (pts.size - 1) * k / (probes - 1)
+            val p = pts[idx]
+            val query = "[out:json][timeout:3];way(around:45," +
+                "%.5f,%.5f".format(p.lat, p.lon) +
+                ")[\"highway\"][\"lanes\"];out tags center 2;"
+            val url = "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
+            val body = httpGet(url, USER_AGENT, connectMs = 1200, readMs = 2200) ?: continue
+            val lanes = runCatching { parseLanes(body) }.getOrNull() ?: continue
+            val fraction = idx.toDouble() / (pts.size - 1)
+            out.add(OsmLane(fraction, lanes, "OSM"))
+        }
+        // 같은 값이 연속되면 하나만 남긴다.
+        return out.fold(ArrayList<OsmLane>()) { acc, v ->
+            if (acc.lastOrNull()?.lanes != v.lanes) acc.add(v)
+            acc
+        }
+    }
+
+    private fun parseLanes(body: String): Int? {
+        val root = JSONObject(body)
+        val elements = root.optJSONArray("elements") ?: return null
+        for (i in 0 until elements.length()) {
+            val tags = elements.optJSONObject(i)?.optJSONObject("tags") ?: continue
+            val raw = tags.optString("lanes")
+            val first = raw.split(';').firstOrNull()?.trim() ?: continue
+            val v = first.toDoubleOrNull() ?: continue
+            if (v in 1.0..10.0) return kotlin.math.round(v).toInt()
+        }
+        return null
+    }
+
+    /**
+     * OSRM 추정 표본에 OSM 태그 표본을 얹는다. OSM 값이 있는 위치에서는 OSM을,
+     * 그 사이는 OSRM 추정을 유지해 차선 변화가 끊기지 않게 한다.
+     */
+    private fun mergeLaneSamples(
+        estimated: List<LaneSample>,
+        osm: List<OsmLane>,
+        distanceMeters: Double,
+    ): List<LaneSample> {
+        if (osm.isEmpty()) return estimated
+        val len = distanceMeters.coerceAtLeast(1.0)
+        val out = estimated.toMutableList()
+        // OSM 표본이 기존 표본의 250m 이내에 있으면 교체, 아니면 삽입한다.
+        for (o in osm) {
+            val s = o.fraction * len
+            val near = out.indexOfFirst { kotlin.math.abs(it.s - s) < 250.0 }
+            val sample = LaneSample(s, o.lanes.toDouble(), LaneSource.OSM, "OSM lanes")
+            if (near >= 0) out[near] = sample else out.add(sample)
+        }
+        return out.sortedBy { it.s }
     }
 
     private fun requestRoutes(points: List<GeoPoint>, alternatives: Boolean): List<RouteGeometry> {
         if (points.size < 2) return emptyList()
         val path = points.joinToString(";") { "${it.lon.round5()},${it.lat.round5()}" }
         val url = "https://router.project-osrm.org/route/v1/driving/$path" +
-            "?alternatives=$alternatives&geometries=geojson&overview=full&steps=false&annotations=speed,distance"
+            "?alternatives=$alternatives&geometries=geojson&overview=full&steps=true&annotations=speed,distance,nodes"
         val body = httpGet(url, userAgent = USER_AGENT) ?: return emptyList()
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         if (root.optString("code") != "Ok") return emptyList()
@@ -130,6 +267,7 @@ class RouteRepository {
                     durationSeconds = duration,
                     meanSpeedKmh = meanSpeed,
                     source = RouteSource.LIVE,
+                    laneSamples = laneSamplesFromSteps(route),
                 )
             )
         }
@@ -172,13 +310,13 @@ class RouteRepository {
         return GeoPoint(mid.lat + ny * dLat, mid.lon + nx * dLon)
     }
 
-    private fun httpGet(url: String, userAgent: String): String? {
+    private fun httpGet(url: String, userAgent: String, connectMs: Int = 7000, readMs: Int = 15000): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 7000
-                readTimeout = 15000
+                connectTimeout = connectMs
+                readTimeout = readMs
                 setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "application/json")
             }

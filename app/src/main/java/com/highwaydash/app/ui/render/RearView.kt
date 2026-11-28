@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import com.highwaydash.app.game.NavProjection
+import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.TrafficKind
 import com.highwaydash.app.game.WeatherType
@@ -22,7 +23,7 @@ import kotlin.math.max
  * 카메라를 내 차 뒤쪽(플레이어 위치)에 두고 뒤쪽 도로를 투영한다. 실제 룸미러처럼
  * 후방 차량의 차체·후미등이 보이고, 가까이 따라붙는 차가 있으면 경고등이 켜진다.
  */
-internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int) {
+internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint: PaintSpec? = null) {
     hudTick // 매 틱 다시 그린다
     val w = size.width
     val h = size.height
@@ -249,6 +250,29 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int) {
         radius,
         style = Stroke(width = max(1f, h * 0.028f)),
     )
+
+    // v0.3.0: 차고에서 고른 바디 컬러가 룸미러 아래 내 차 보닛으로 보인다.
+    if (paint != null) {
+        clipRect(2f, 2f, w - 2f, h - 2f) {
+            val hoodH = h * 0.20f
+            val hood = Path().apply {
+                moveTo(w * 0.06f, h)
+                lineTo(w * 0.20f, h - hoodH)
+                lineTo(w * 0.80f, h - hoodH)
+                lineTo(w * 0.94f, h)
+                close()
+            }
+            drawPath(hood, paint.bodyColor)
+            drawPath(hood, Color(0x66000000), style = Stroke(width = max(1f, h * 0.02f)))
+            if (paint.hasGlow) {
+                drawRect(
+                    paint.glowColor.copy(alpha = 0.45f),
+                    Offset(w * 0.3f, h - h * 0.035f),
+                    Size(w * 0.4f, h * 0.035f),
+                )
+            }
+        }
+    }
 }
 
 private fun quad(

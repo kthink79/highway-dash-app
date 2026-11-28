@@ -52,6 +52,7 @@ object FallbackRoutes {
                 durationSeconds = path.durationSeconds,
                 meanSpeedKmh = path.meanSpeedKmh,
                 source = RouteSource.OFFLINE,
+                laneSamples = FallbackLanes.samplesFor(segment.id, path.distanceMeters),
             )
             TrackBuilder.build(
                 id = geometry.id,

@@ -1,6 +1,7 @@
 package com.highwaydash.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,25 +35,34 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.EventKind
 import com.highwaydash.app.game.Input
+import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.RaceStatus
 import com.highwaydash.app.game.ResultCalculator
 import com.highwaydash.app.game.TrafficLevel
+import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.game.formatTime
+import com.highwaydash.app.gl.GlFrameState
+import com.highwaydash.app.gl.HighwayGlView
+import com.highwaydash.app.gl.ItemSnapshot
+import com.highwaydash.app.gl.TrafficSnapshot
 import com.highwaydash.app.route.Track
 import com.highwaydash.app.ui.render.drawNavMap
 import com.highwaydash.app.ui.render.drawRaceScene
@@ -67,22 +78,38 @@ fun RaceScreen(
     car: CarSpec,
     weather: WeatherType,
     traffic: TrafficLevel,
+    driver: DriverSpec,
+    tuning: Tuning,
+    paint: PaintSpec,
     runKey: Int,
     onFinish: (com.highwaydash.app.game.RaceResult) -> Unit,
     onExit: () -> Unit,
 ) {
-    val sim = remember(runKey) { RaceSim(course, car, weather, traffic, seed = System.nanoTime()) }
+    val sim = remember(runKey) {
+        RaceSim(course, car, weather, traffic, seed = System.nanoTime(), driver = driver, tuning = tuning)
+    }
     val textMeasurer = rememberTextMeasurer()
+    val context = LocalContext.current
 
     var frame by remember { mutableLongStateOf(0L) }
     var hudTick by remember { mutableIntStateOf(0) }
     var paused by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
+    var glView by remember { mutableStateOf<HighwayGlView?>(null) }
+    var glFailed by remember { mutableStateOf(false) }
+    var sceneReady by remember(runKey) { mutableStateOf(false) }
+
+    LaunchedEffect(runKey) {
+        // GL 스레드가 도로·경치 메시를 만드는 동안 짧게 안내(실제 첫 프레임까지 수백 ms~2s)
+        delay(1600)
+        sceneReady = true
+    }
 
     var steerHold by remember { mutableDoubleStateOf(0.0) }
     var dragSteer by remember { mutableDoubleStateOf(0.0) }
     var brakeHold by remember { mutableDoubleStateOf(0.0) }
     var nitroHold by remember { mutableStateOf(false) }
+    val appliedPaint = remember { arrayOfNulls<PaintSpec>(1) }
 
     LaunchedEffect(runKey) {
         var last = 0L
@@ -92,11 +119,31 @@ fun RaceScreen(
                 var dt = (now - last) / 1_000_000_000.0
                 last = now
                 if (dt > 0.05) dt = 0.05
-                if (!paused && !finished) {
+                if (!paused && !finished && (sceneReady || glFailed)) {
                     val steer = (steerHold + dragSteer).coerceIn(-1.0, 1.0)
                     sim.step(dt, Input(steer = steer, brake = brakeHold, nitro = nitroHold))
                 }
                 frame++
+                // OpenGL 렌더러에 이번 프레임 상태를 넘긴다(불변 스냅샷).
+                glView?.pushState(
+                    GlFrameState(
+                        s = sim.s,
+                        lateral = sim.lateral,
+                        speedKmh = sim.speedKmh,
+                        nitro = sim.nitro,
+                        nitroActive = sim.nitroActive,
+                        braking = brakeHold > 0.15 || sim.speed < 2.0,
+                        elapsed = sim.elapsed,
+                        weather = weather,
+                        traffic = sim.traffic.map {
+                            TrafficSnapshot(it.s, it.laneF, it.kind, it.colorSeed, it.speed < 6.0)
+                        },
+                        items = sim.items.map { ItemSnapshot(it.s, it.lateral, it.type) },
+                        shake = sim.shake,
+                        curveLoad = sim.curveLoad(),
+                        status = sim.status,
+                    )
+                )
                 if (sim.status == RaceStatus.FINISHED) finished = true
                 if (frame % 4 == 0L) hudTick++
             }
@@ -110,12 +157,39 @@ fun RaceScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Hd.Bg)) {
-        Canvas(
+    Box(Modifier.fillMaxSize()) {
+        // ---------- OpenGL ES 2.0 3D 장면
+        if (!glFailed) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    HighwayGlView(ctx).also { view ->
+                        view.onFailure = { glFailed = true }
+                        view.setScene(course, car, paint)
+                        appliedPaint[0] = paint
+                        glView = view
+                    }
+                },
+                update = { view ->
+                    if (appliedPaint[0] != paint) {
+                        view.setPaint(paint)
+                        appliedPaint[0] = paint
+                    }
+                },
+            )
+        } else {
+            // GL을 쓸 수 없는 기기: 기존 Compose 캔버스 렌더러로 그대로 플레이
+            Canvas(Modifier.fillMaxSize().background(Hd.Bg)) {
+                frame
+                drawRaceScene(sim, sim.elapsed, textMeasurer)
+            }
+        }
+
+        // ---------- 터치 조향(화면 어디를 좌우로 끌어도 조향)
+        Box(
             Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    // 화면 폭의 11%를 끌면 풀 조향. 좌우 버튼과 비슷한 반응 속도를 낸다.
                     val maxAcc = (size.width * 0.11f).coerceAtLeast(1f)
                     var acc = 0f
                     detectHorizontalDragGestures(
@@ -126,16 +200,47 @@ fun RaceScreen(
                         onDragEnd = { dragSteer = 0.0 },
                         onDragCancel = { dragSteer = 0.0 },
                         onHorizontalDrag = { change, amount ->
-                            // 누적치를 ±maxAcc로 묶어 반대 방향으로 돌리면 즉시 반응한다.
                             acc = (acc + amount).coerceIn(-maxAcc, maxAcc)
                             dragSteer = (acc / maxAcc).coerceIn(-1f, 1f).toDouble()
                             change.consume()
                         },
                     )
                 }
-        ) {
-            frame
-            drawRaceScene(sim, sim.elapsed, textMeasurer)
+        )
+
+        // ---------- 3D 메시 준비 안내
+        if (!glFailed && !sceneReady) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE6050A12)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("3D 서킷을 준비하고 있습니다", color = Hd.Text, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "OpenGL ES 2.0 · 도로·경치 메시 생성 중",
+                        color = Hd.Muted,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        Modifier
+                            .width(180.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Hd.Stroke)
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(0.7f)
+                                .fillMaxHeight()
+                                .background(Brush.horizontalGradient(listOf(Hd.Cyan, Hd.Violet)))
+                        )
+                    }
+                }
+            }
         }
 
         // ---------------- 상단 HUD
@@ -159,8 +264,8 @@ fun RaceScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         InfoChip(text = "${weather.icon} ${weather.label}", color = Hd.Cyan)
                         InfoChip(
-                            text = if (traffic == TrafficLevel.RUSH) "러쉬아워" else "한산",
-                            color = if (traffic == TrafficLevel.RUSH) Hd.Amber else Hd.Muted,
+                            text = "${sim.lanesNow.roundToInt()}차선",
+                            color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
                         )
                     }
                 }
@@ -185,8 +290,6 @@ fun RaceScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    // v0.2.0: 내비게이션 스타일 미니맵(코스 폴리라인·내 차 화살표·목적지 깃발·
-                    // 다음 커브 안내·주변 차량·현재 지형)
                     Canvas(Modifier.width(118.dp).height(150.dp)) {
                         hudTick
                         drawNavMap(sim, textMeasurer, hudTick)
@@ -205,17 +308,42 @@ fun RaceScreen(
         ) {
             Canvas(Modifier.width(150.dp).height(48.dp)) {
                 frame
-                drawRearView(sim, sim.elapsed, hudTick)
+                drawRearView(sim, sim.elapsed, hudTick, paint)
             }
         }
 
-        // ---------------- 중앙 이벤트
+        // ---------------- 중앙 이벤트 / 차선 안내
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 150.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val nextLane = sim.track.laneTransitionNear(sim.s, 260.0)
+            if (nextLane != null && !finished) {
+                val dist = (nextLane.s - sim.s).coerceAtLeast(0.0)
+                val laneText = if (nextLane.narrows) {
+                    "차선 감소 ${nextLane.fromLanes.roundToInt()}→${nextLane.toLanes.roundToInt()} · ${dist.roundToInt()}m"
+                } else {
+                    "차선 증가 ${nextLane.fromLanes.roundToInt()}→${nextLane.toLanes.roundToInt()} · ${dist.roundToInt()}m"
+                }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (nextLane.narrows) Color(0x99B45309) else Color(0x991D4ED8)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        laneText,
+                        color = Color(0xFFFFF7E6),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             val showEvent = sim.elapsed - sim.lastEventAt < 1.3
             if (showEvent) {
                 val color = when (sim.lastEventKind) {
@@ -226,6 +354,7 @@ fun RaceScreen(
                     EventKind.COIN -> Hd.Amber
                     EventKind.REPAIR -> Hd.Green
                     EventKind.TURBO -> Hd.Cyan
+                    EventKind.LANE -> Hd.Amber
                     EventKind.NONE -> Hd.Text
                 }
                 Text(
@@ -260,8 +389,39 @@ fun RaceScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
+            // 드라이버 포트레이트 + 패시브
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0x99060A12))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DriverAvatar(driver, 40.dp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${driver.name} · ${driver.passive.icon} ${driver.passiveText}",
+                        color = driver.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "코인 ${sim.coins} · 추월 ${sim.nearMisses}",
+                        color = Hd.Muted,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HudBar("내구도", (sim.hp / 100.0).toFloat(), if (sim.hp > 40) Hd.Green else Hd.Red, "${sim.hp.roundToInt()}%", Modifier.weight(1f))
+                HudBar(
+                    "내구도",
+                    (sim.hp / sim.maxHp).toFloat(),
+                    if (sim.hp > sim.maxHp * 0.4) Hd.Green else Hd.Red,
+                    "${sim.hp.roundToInt()}",
+                    Modifier.weight(1f),
+                )
                 HudBar("니트로", sim.nitro.toFloat(), Hd.Cyan, "${(sim.nitro * 100).roundToInt()}%", Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
@@ -342,13 +502,53 @@ fun RaceScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    DriverAvatar(driver, 84.dp)
+                    Spacer(Modifier.height(10.dp))
                     Text("결승선 통과", color = Hd.Text, fontSize = 34.sp, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(8.dp))
                     Text(formatTime(sim.totalTime), color = Hd.Amber, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "\u201C${driver.quoteFinish}\u201D",
+                        color = driver.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 28.dp),
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text("결과 정리 중…", color = Hd.Muted, fontSize = 13.sp)
                 }
             }
+        }
+    }
+}
+
+/** 드라이버 초상화(원형 프레임). 리소스가 없으면 이니셜로 대체한다. */
+@Composable
+fun DriverAvatar(driver: DriverSpec, size: androidx.compose.ui.unit.Dp) {
+    val context = LocalContext.current
+    val resId = remember(driver.portrait) {
+        if (driver.portrait.isBlank()) 0
+        else context.resources.getIdentifier(driver.portrait, "drawable", context.packageName)
+    }
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(driver.accent.copy(alpha = 0.25f))
+            .border(2.dp, driver.accent, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (resId != 0) {
+            Image(
+                painter = painterResource(id = resId),
+                contentDescription = driver.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape),
+            )
+        } else {
+            Text(driver.name.take(1), color = driver.accent, fontSize = 18.sp, fontWeight = FontWeight.Black)
         }
     }
 }

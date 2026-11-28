@@ -41,7 +41,7 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
     val track = sim.track
     val panelR = CornerRadius(w * 0.10f, w * 0.10f)
     val mapBottom = h * 0.76f
-    val ppm = (mapBottom * 0.62f) / 320f
+    val ppm = (mapBottom * 0.58f) / 380f
     val anchorX = w * 0.5f
     val anchorY = mapBottom * 0.80f
 
@@ -74,8 +74,8 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
             track = track,
             s = sim.s,
             lateral = sim.lateral,
-            aheadM = 340.0,
-            behindM = 60.0,
+            aheadM = 520.0,
+            behindM = 90.0,
             pxPerMeter = ppm,
             anchorX = anchorX,
             anchorY = anchorY,

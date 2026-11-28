@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,11 +48,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.highwaydash.app.game.CarPalette
 import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.Decal
+import com.highwaydash.app.game.DriverRoster
+import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.Garage
+import com.highwaydash.app.game.GarageState
+import com.highwaydash.app.game.PaintSpec
+import com.highwaydash.app.game.PlateRules
+import com.highwaydash.app.game.ProfileFrame
 import com.highwaydash.app.game.RaceResult
 import com.highwaydash.app.game.ResultCalculator
+import com.highwaydash.app.game.Spoiler
 import com.highwaydash.app.game.TrafficLevel
+import com.highwaydash.app.game.TunePart
+import com.highwaydash.app.game.Tuning
+import com.highwaydash.app.game.WheelStyle
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.game.formatTime
 import com.highwaydash.app.route.CourseSet
@@ -63,7 +77,7 @@ import com.highwaydash.app.ui.theme.Hd
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private enum class Screen { HOME, PREP, RACE, RESULT }
+private enum class Screen { HOME, PREP, RACE, RESULT, DRIVER, GARAGE }
 
 private enum class SearchTarget { FROM, TO }
 
@@ -89,6 +103,12 @@ fun HighwayDashApp() {
     var result by remember { mutableStateOf<RaceResult?>(null) }
     var newRecord by remember { mutableStateOf(false) }
     var runKey by remember { mutableStateOf(0) }
+    var garage by remember { mutableStateOf(store.garage()) }
+    var lastReward by remember { mutableStateOf(0) }
+
+    val driver: DriverSpec = DriverRoster.byId(garage.driverId)
+    val tuning: Tuning = garage.tuningFor(car.id)
+    val paint: PaintSpec = garage.paintFor(car.id)
 
     fun loadCourses() {
         loading = true
@@ -150,12 +170,18 @@ fun HighwayDashApp() {
                         weather = weather,
                         traffic = traffic,
                         best = store.best(track.id),
+                        driver = driver,
+                        tuning = tuning,
+                        paint = paint,
+                        coins = garage.coins,
                         onCar = {
                             car = it
                             store.saveLastCar(it.id)
                         },
                         onWeather = { weather = it },
                         onTraffic = { traffic = it },
+                        onDriver = { screen = Screen.DRIVER },
+                        onGarage = { screen = Screen.GARAGE },
                         onBack = { screen = Screen.HOME },
                         onStart = {
                             runKey++
@@ -175,10 +201,16 @@ fun HighwayDashApp() {
                         car = car,
                         weather = weather,
                         traffic = traffic,
+                        driver = driver,
+                        tuning = tuning,
+                        paint = paint,
                         runKey = runKey,
                         onFinish = { r ->
                             result = r
                             newRecord = store.save(r)
+                            val (updated, reward) = store.awardRun(r)
+                            garage = updated
+                            lastReward = reward
                             screen = Screen.RESULT
                         },
                         onExit = { screen = Screen.PREP },
@@ -195,14 +227,52 @@ fun HighwayDashApp() {
                         result = r,
                         newRecord = newRecord,
                         best = store.best(r.trackId),
+                        driver = driver,
+                        reward = lastReward,
                         onRetry = {
                             runKey++
                             screen = Screen.RACE
                         },
+                        onGarage = { screen = Screen.GARAGE },
                         onHome = { screen = Screen.HOME },
                     )
                 }
             }
+
+            Screen.DRIVER -> DriverSelectScreen(
+                garage = garage,
+                onEquip = { id ->
+                    garage = garage.withDriver(id)
+                    store.saveGarage(garage)
+                },
+                onFrame = { id, f ->
+                    garage = garage.withFrame(id, f)
+                    store.saveGarage(garage)
+                },
+                onTitle = { id, t ->
+                    garage = garage.withTitle(id, t)
+                    store.saveGarage(garage)
+                },
+                onVisor = { id, v ->
+                    garage = garage.withVisor(id, v)
+                    store.saveGarage(garage)
+                },
+                onBack = { screen = Screen.PREP },
+            )
+
+            Screen.GARAGE -> GarageScreen(
+                garage = garage,
+                selectedCar = car,
+                onSelectCar = {
+                    car = it
+                    store.saveLastCar(it.id)
+                },
+                onChange = {
+                    garage = it
+                    store.saveGarage(it)
+                },
+                onBack = { screen = Screen.PREP },
+            )
         }
 
         searchTarget?.let { target ->
@@ -333,7 +403,7 @@ private fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
                     Text(
-                        "실제 도로를 달리는 종방향 회피 레이싱 · v0.2.0",
+                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.3.0",
                         fontSize = 12.sp,
                         color = Hd.Muted,
                     )
@@ -476,6 +546,8 @@ private fun HomeScreen(
                     Text("· 출발·도착을 고르면 실제 도로에서 코스 1·2·3이 만들어집니다.", color = Hd.Muted, fontSize = 12.sp)
                     Text("· 코스별 난이도(상·중·하)와 거리·차선 수를 비교해 고르세요.", color = Hd.Muted, fontSize = 12.sp)
                     Text("· 좌우 터치로 차선을 바꾸고, 차량 사이를 스치면 니트로가 충전됩니다.", color = Hd.Muted, fontSize = 12.sp)
+                    Text("· 차선이 넓어지거나 줄어드는 구간은 표지판과 노면 화살표로 안내됩니다.", color = Hd.Muted, fontSize = 12.sp)
+                    Text("· 드라이버 패시브와 차고 튜닝으로 차를 키우고, 코인으로 성능을 올리세요.", color = Hd.Muted, fontSize = 12.sp)
                 }
             }
         }
@@ -544,7 +616,7 @@ private fun CourseCard(track: Track, selected: Boolean, onClick: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 InfoChip(text = track.roadClass.label, color = Hd.Violet)
                 Spacer(Modifier.width(6.dp))
-                InfoChip(text = "${track.lanes}차선", color = Hd.Muted)
+                InfoChip(text = track.laneRangeLabel, color = Hd.Muted)
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -585,9 +657,15 @@ private fun PrepScreen(
     weather: WeatherType,
     traffic: TrafficLevel,
     best: RaceRecord?,
+    driver: DriverSpec,
+    tuning: Tuning,
+    paint: PaintSpec,
+    coins: Int,
     onCar: (CarSpec) -> Unit,
     onWeather: (WeatherType) -> Unit,
     onTraffic: (TrafficLevel) -> Unit,
+    onDriver: () -> Unit,
+    onGarage: () -> Unit,
     onBack: () -> Unit,
     onStart: () -> Unit,
 ) {
@@ -610,12 +688,71 @@ private fun PrepScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             StatPill("거리", "%.1fkm".format(track.length / 1000), Hd.Cyan)
-            StatPill("차선", "${track.lanes}차선", Hd.Text)
+            StatPill("차선", track.laneRangeLabel, Hd.Text)
             StatPill("도로", track.roadClass.label, Hd.Violet)
             StatPill("최고기록", best?.let { formatTime(it.timeSeconds) } ?: "—", Hd.Amber)
         }
 
-        Text("02  차량 선택", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        // 02 드라이버 · 차고
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Hd.Surface)
+                    .border(1.dp, driver.accent, RoundedCornerShape(18.dp))
+                    .clickable { onDriver() }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DriverAvatar(driver, 46.dp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("드라이버", color = Hd.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(driver.name, color = Hd.Text, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        "${driver.passive.icon} ${driver.passive.label}",
+                        color = driver.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text("›", color = driver.accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Hd.Surface)
+                    .border(1.dp, Hd.Stroke, RoundedCornerShape(18.dp))
+                    .clickable { onGarage() }
+                    .padding(12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(paint.bodyColor)
+                            .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(4.dp))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("내 차고", color = Hd.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    Text("🪙 $coins", color = Hd.Amber, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(car.name, color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "튜닝 ${(tuning.rating * 100).roundToInt()}% · ${paint.decal.label}",
+                    color = Hd.Cyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+
+        Text("03  차량 선택", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         for (row in Garage.cars.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { c ->
@@ -624,7 +761,7 @@ private fun PrepScreen(
             }
         }
 
-        Text("03  날씨", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("04  날씨", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         for (row in WeatherType.entries.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 row.forEach { w ->
@@ -633,7 +770,7 @@ private fun PrepScreen(
             }
         }
 
-        Text("04  교통량", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text("05  교통량", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             TrafficLevel.entries.forEach { t ->
                 val selected = t == traffic
@@ -719,7 +856,10 @@ private fun ResultScreen(
     result: RaceResult,
     newRecord: Boolean,
     best: RaceRecord?,
+    driver: DriverSpec,
+    reward: Int,
     onRetry: () -> Unit,
+    onGarage: () -> Unit,
     onHome: () -> Unit,
 ) {
     Column(
@@ -730,6 +870,8 @@ private fun ResultScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(10.dp))
+        DriverAvatar(driver, 76.dp)
+        Spacer(Modifier.height(8.dp))
         Text(
             if (result.finished) "완주!" else "주행 종료",
             color = Hd.Text,
@@ -737,11 +879,21 @@ private fun ResultScreen(
             fontWeight = FontWeight.Black,
         )
         Text(
-            "${result.fromName} → ${result.toName} · ${result.carName}",
+            "${result.fromName} → ${result.toName} · ${result.carName} · ${result.driverName}",
             color = Hd.Muted,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
         )
+        if (result.finished && driver.quoteFinish.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "\u201C${driver.quoteFinish}\u201D",
+                color = driver.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
         Spacer(Modifier.height(16.dp))
         ResultGradeBadge(result.grade)
         if (newRecord && result.finished) {
@@ -772,6 +924,11 @@ private fun ResultScreen(
             ResultRow("코인", "${result.coins}개", Hd.Amber)
             ResultRow("긴급 견인", "${result.tows}회", if (result.tows > 0) Hd.Red else Hd.Text)
             ResultRow("점수", "${result.score}", Hd.Violet)
+            ResultRow("차선 구성", result.laneSummary, Hd.Cyan)
+            ResultRow("획득 코인", "+${result.coins} CR", Hd.Amber)
+            if (reward > 0) {
+                ResultRow("주행 보상", "+$reward CR", Hd.Amber)
+            }
             if (best != null) {
                 ResultRow("코스 최고 기록", formatTime(best.timeSeconds), Hd.Amber)
             }
@@ -784,6 +941,8 @@ private fun ResultScreen(
         }
         PrimaryButton("다시 달리기  ↻", onRetry, color = Hd.Green)
         Spacer(Modifier.height(10.dp))
+        GhostButton("차고에서 튜닝하기", onGarage, modifier = Modifier.fillMaxWidth(), color = Hd.Amber)
+        Spacer(Modifier.height(8.dp))
         GhostButton("코스 다시 고르기", onHome, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(20.dp))
     }
@@ -943,5 +1102,462 @@ private fun RecordsOverlay(records: List<RaceRecord>, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+// --------------------------------------------------------------------- 드라이버 선택
+
+@Composable
+private fun DriverSelectScreen(
+    garage: GarageState,
+    onEquip: (String) -> Unit,
+    onFrame: (String, ProfileFrame) -> Unit,
+    onTitle: (String, String) -> Unit,
+    onVisor: (String, Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val equipped = DriverRoster.byId(garage.driverId)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("←", onBack)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("드라이버", fontSize = 22.sp, fontWeight = FontWeight.Black, color = Hd.Text)
+                Text("패시브 스킬과 꾸미기", color = Hd.Muted, fontSize = 12.sp)
+            }
+            Text("🪙 ${garage.coins}", color = Hd.Amber, fontSize = 14.sp, fontWeight = FontWeight.Black)
+        }
+
+        for (d in DriverRoster.all) {
+            val selected = d.id == equipped.id
+            val frame = garage.frameFor(d.id)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (selected) Hd.Surface2 else Hd.Surface)
+                    .border(
+                        if (selected) 2.dp else 1.dp,
+                        if (selected) d.accent else Hd.Stroke,
+                        RoundedCornerShape(22.dp),
+                    )
+                    .clickable { onEquip(d.id) }
+                    .padding(14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(88.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(d.accent.copy(alpha = 0.2f))
+                            .border(2.dp, frame.accent, RoundedCornerShape(18.dp))
+                    ) {
+                        DriverAvatar(d, 88.dp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(d.name, color = Hd.Text, fontSize = 19.sp, fontWeight = FontWeight.Black)
+                            Spacer(Modifier.width(6.dp))
+                            Text(d.romanized, color = d.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
+                            if (selected) {
+                                InfoChip("장착 중", d.accent, filled = true)
+                            }
+                        }
+                        Text(d.role, color = Hd.Muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(d.accent.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                "${d.passive.icon} ${d.passiveText}",
+                                color = d.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(d.bio, color = Hd.Muted, fontSize = 11.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("\u201C${d.quoteStart}\u201D", color = d.accent.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (selected) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("프로필 프레임", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (f in ProfileFrame.entries) {
+                            val on = frame == f
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (on) f.accent.copy(alpha = 0.25f) else Hd.Bg)
+                                    .border(1.dp, if (on) f.accent else Hd.Stroke, RoundedCornerShape(8.dp))
+                                    .clickable { onFrame(d.id, f) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(f.label, color = if (on) f.accent else Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("칭호", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (t in DriverRoster.titles.take(4)) {
+                            val on = garage.titleFor(d.id) == t
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (on) Hd.Cyan.copy(alpha = 0.2f) else Hd.Bg)
+                                    .border(1.dp, if (on) Hd.Cyan else Hd.Stroke, RoundedCornerShape(8.dp))
+                                    .clickable { onTitle(d.id, t) }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                            ) {
+                                Text(t, color = if (on) Hd.Cyan else Hd.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("헬멧 바이저", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((i, v) in GarageState.visorColors.withIndex()) {
+                            val on = garage.visorFor(d.id) == i
+                            Box(
+                                Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(v.second)
+                                    .border(if (on) 3.dp else 1.dp, if (on) Hd.Text else Hd.Stroke, CircleShape)
+                                    .clickable { onVisor(d.id, i) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+// --------------------------------------------------------------------- 차고
+
+@Composable
+private fun GarageScreen(
+    garage: GarageState,
+    selectedCar: CarSpec,
+    onSelectCar: (CarSpec) -> Unit,
+    onChange: (GarageState) -> Unit,
+    onBack: () -> Unit,
+) {
+    val paint = garage.paintFor(selectedCar.id)
+    val tuning = garage.tuningFor(selectedCar.id)
+    var plateText by remember(selectedCar.id, paint.plate) { mutableStateOf(paint.plate) }
+    val tunedCar = com.highwaydash.app.game.TuningMath.apply(selectedCar, tuning)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostButton("←", onBack)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("내 차고", fontSize = 22.sp, fontWeight = FontWeight.Black, color = Hd.Text)
+                Text("성능 튜닝 · 외관 꾸미기", color = Hd.Muted, fontSize = 12.sp)
+            }
+            Text("🪙 ${garage.coins}", color = Hd.Amber, fontSize = 15.sp, fontWeight = FontWeight.Black)
+        }
+
+        // 차량 선택
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(Garage.cars) { c ->
+                val on = c.id == selectedCar.id
+                Column(
+                    Modifier
+                        .width(120.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (on) Hd.Surface2 else Hd.Surface)
+                        .border(if (on) 2.dp else 1.dp, if (on) Hd.Cyan else Hd.Stroke, RoundedCornerShape(16.dp))
+                        .clickable { onSelectCar(c) }
+                        .padding(10.dp),
+                ) {
+                    CarArtwork(c, Modifier.size(38.dp, 50.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Text(c.name, color = Hd.Text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "튜닝 ${(garage.tuningFor(c.id).rating * 100).roundToInt()}%",
+                        color = Hd.Muted,
+                        fontSize = 9.sp,
+                    )
+                }
+            }
+        }
+
+        // 현재 차량 요약(색·번호판)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Hd.Surface)
+                .border(1.dp, paint.bodyColor, RoundedCornerShape(20.dp))
+                .padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(paint.bodyColor)
+                        .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(12.dp))
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(selectedCar.name, color = Hd.Text, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        "최고 ${tunedCar.topSpeedKmh}km/h · 가속 %.1f · 조향 %.2f · 내구 %.2f".format(
+                            tunedCar.accel, tunedCar.handling, tunedCar.durability,
+                        ),
+                        color = Hd.Muted,
+                        fontSize = 10.sp,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("${paint.plate}", color = Hd.Text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(CarPalette.bodyName(paint.bodyIndex), color = Hd.Cyan, fontSize = 9.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Hd.Bg)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(tuning.rating.toFloat().coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(Brush.horizontalGradient(listOf(Hd.Cyan, Hd.Violet)))
+                )
+            }
+            if (paint.hasGlow) {
+                Spacer(Modifier.height(6.dp))
+                Text("네온 언더글로우 · ${CarPalette.glowName(paint.glowIndex)}", color = paint.glowColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Text("성능 튜닝", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        for (part in TunePart.entries) {
+            val level = tuning.level(part)
+            val price = tuning.upgradePrice(part)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Hd.Surface)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(part.label, color = Hd.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(6.dp))
+                        Text(part.effect, color = Hd.Muted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (i in 1..part.maxLevel) {
+                            Box(
+                                Modifier
+                                    .width(26.dp)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (i <= level) Hd.Cyan else Hd.Bg)
+                            )
+                        }
+                    }
+                }
+                Text("Lv.$level", color = Hd.Text, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.width(8.dp))
+                if (price != null) {
+                    val affordable = garage.coins >= price
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (affordable) Hd.Amber else Hd.Surface2)
+                            .clickable {
+                                if (affordable) {
+                                    garage.buyUpgrade(selectedCar.id, part)?.let { onChange(it) }
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "$price CR",
+                            color = if (affordable) Color(0xFF1A1206) else Hd.Muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                } else {
+                    InfoChip("MAX", Hd.Green)
+                }
+            }
+        }
+
+        Text("외관 꾸미기", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        // 바디 컬러 8종
+        Text("바디 컬러", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            for ((i, c) in CarPalette.bodies.take(4).withIndex()) {
+                BodySwatch(c.first, c.second, paint.bodyIndex == i, Modifier.weight(1f)) {
+                    onChange(garage.withPaint(selectedCar.id, paint.copy(bodyIndex = i)))
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            for ((i, c) in CarPalette.bodies.drop(4).withIndex()) {
+                BodySwatch(c.first, c.second, paint.bodyIndex == i + 4, Modifier.weight(1f)) {
+                    onChange(garage.withPaint(selectedCar.id, paint.copy(bodyIndex = i + 4)))
+                }
+            }
+        }
+
+        // 데칼
+        Text("레이싱 데칼", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (d in Decal.entries) {
+                ChoiceChip(d.label, paint.decal == d) {
+                    onChange(garage.withPaint(selectedCar.id, paint.copy(decal = d)))
+                }
+            }
+        }
+        // 스포일러
+        Text("리어 스포일러", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (s in Spoiler.entries) {
+                ChoiceChip(s.label, paint.spoiler == s) {
+                    onChange(garage.withPaint(selectedCar.id, paint.copy(spoiler = s)))
+                }
+            }
+        }
+        // 휠
+        Text("휠 스타일", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (w in WheelStyle.entries) {
+                ChoiceChip(w.label, paint.wheels == w) {
+                    onChange(garage.withPaint(selectedCar.id, paint.copy(wheels = w)))
+                }
+            }
+        }
+        // 네온
+        Text("네온 언더글로우", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((i, g) in CarPalette.glows.withIndex()) {
+                val on = paint.glowIndex == i
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (i == 0) Hd.Surface2 else g.second)
+                        .border(if (on) 3.dp else 1.dp, if (on) Hd.Text else Hd.Stroke, CircleShape)
+                        .clickable {
+                            onChange(garage.withPaint(selectedCar.id, paint.copy(glowIndex = i)))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (i == 0) Text("✕", color = Hd.Muted, fontSize = 10.sp)
+                }
+            }
+        }
+        // 번호판
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = plateText,
+                onValueChange = { plateText = it.take(PlateRules.MAX_LEN) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text("커스텀 번호판", color = Hd.Muted, fontSize = 10.sp) },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Hd.Cyan,
+                    unfocusedBorderColor = Hd.Stroke,
+                    focusedTextColor = Hd.Text,
+                    unfocusedTextColor = Hd.Text,
+                    cursorColor = Hd.Cyan,
+                ),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            GhostButton(text = "적용", onClick = {
+                onChange(
+                    garage.withPaint(
+                        selectedCar.id,
+                        paint.copy(plate = PlateRules.sanitize(plateText)),
+                    )
+                )
+            })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "튜닝·외관은 즉시 저장되어 다음 주행의 3D 차량과 룸미러에 반영됩니다.",
+            color = Hd.Muted,
+            fontSize = 10.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun BodySwatch(name: String, color: Color, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Hd.Surface)
+            .border(if (selected) 2.dp else 1.dp, if (selected) color else Hd.Stroke, RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(color)
+                .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(8.dp))
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(name, color = if (selected) Hd.Text else Hd.Muted, fontSize = 8.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Hd.Cyan.copy(alpha = 0.2f) else Hd.Surface)
+            .border(1.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    ) {
+        Text(label, color = if (selected) Hd.Cyan else Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }

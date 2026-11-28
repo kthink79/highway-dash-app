@@ -4,6 +4,7 @@ import com.highwaydash.app.route.Track
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** 완주(또는 견인 종료) 후 결과. */
@@ -31,6 +32,11 @@ data class RaceResult(
     val score: Int,
     val finished: Boolean,
     val recordedAt: Long,
+    /** v0.3.0: 주행한 드라이버·튜닝. 결과 화면과 기록에 남긴다. */
+    val driverId: String = "",
+    val driverName: String = "",
+    val tuningSummary: String = "",
+    val laneSummary: String = "",
 )
 
 object ResultCalculator {
@@ -63,8 +69,15 @@ object ResultCalculator {
         }
     }
 
-    fun score(nearMisses: Int, bestCombo: Int, coins: Int, collisions: Int, traffic: TrafficLevel): Int {
-        val base = nearMisses * 120 + bestCombo * 40 + coins * 25 - collisions * 150
+    fun score(
+        nearMisses: Int,
+        bestCombo: Int,
+        coins: Int,
+        collisions: Int,
+        traffic: TrafficLevel,
+        nearMissMul: Double = 1.0,
+    ): Int {
+        val base = (nearMisses * 120.0 * nearMissMul) + bestCombo * 40 + coins * 25 - collisions * 150
         return max(0, (base * (if (traffic == TrafficLevel.RUSH) 1.6 else 1.0)).toInt())
     }
 
@@ -96,9 +109,20 @@ object ResultCalculator {
             tows = sim.tows,
             distanceMeters = sim.s,
             grade = grade,
-            score = score(sim.nearMisses, sim.bestCombo, sim.coins, sim.collisions, sim.trafficLevel),
+            score = score(
+                sim.nearMisses,
+                sim.bestCombo,
+                sim.coins,
+                sim.collisions,
+                sim.trafficLevel,
+                nearMissMul = sim.driver.nearMissCoinMul,
+            ),
             finished = finished,
             recordedAt = recordedAt,
+            driverId = sim.driver.id,
+            driverName = sim.driver.name,
+            tuningSummary = sim.tuning.summary,
+            laneSummary = track.laneRangeLabel,
         )
     }
 }

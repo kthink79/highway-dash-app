@@ -46,6 +46,12 @@ data class RouteGeometry(
     val durationSeconds: Double,
     val meanSpeedKmh: Double,
     val source: RouteSource,
+    /**
+     * v0.3.0: 구간별 실제 차선 수 표본. s는 경로 시작점에서의 거리(m).
+     * OSM `lanes` 태그(가장 정확)와 OSRM 구간 속도 추정을 합친 값이며,
+     * 비어 있으면 TrackBuilder가 도로 등급·지형으로 합성한다.
+     */
+    val laneSamples: List<LaneSample> = emptyList(),
 )
 
 /** 한 구간의 코스 1·2·3 묶음. */

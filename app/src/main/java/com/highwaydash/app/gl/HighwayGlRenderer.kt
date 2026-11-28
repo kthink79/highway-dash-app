@@ -1,0 +1,648 @@
+package com.highwaydash.app.gl
+
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.ItemType
+import com.highwaydash.app.game.PaintSpec
+import com.highwaydash.app.game.RaceStatus
+import com.highwaydash.app.game.TrafficKind
+import com.highwaydash.app.game.WeatherType
+import com.highwaydash.app.route.Track
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/** 교통 차량 한 대의 렌더 스냅샷(시뮬레이션 스레드 -> GL 스레드). */
+data class TrafficSnapshot(
+    val s: Double,
+    val laneF: Double,
+    val kind: TrafficKind,
+    val colorSeed: Int,
+    val braking: Boolean = false,
+)
+
+data class ItemSnapshot(val s: Double, val lateral: Double, val type: ItemType)
+
+/** 한 프레임의 렌더 상태. 불변 객체로 넘겨 GL 스레드와 경합하지 않는다. */
+data class GlFrameState(
+    val s: Double = 0.0,
+    val lateral: Double = 0.0,
+    val speedKmh: Double = 0.0,
+    val nitro: Double = 0.0,
+    val nitroActive: Boolean = false,
+    val braking: Boolean = false,
+    val elapsed: Double = 0.0,
+    val weather: WeatherType = WeatherType.CLEAR,
+    val traffic: List<TrafficSnapshot> = emptyList(),
+    val items: List<ItemSnapshot> = emptyList(),
+    val shake: Double = 0.0,
+    val curveLoad: Double = 0.0,
+    val status: RaceStatus = RaceStatus.RUNNING,
+)
+
+/**
+ * OpenGL ES 2.0 실시간 3D 렌더러.
+ *
+ * - 정적: 노면/차선/가드레일/표지판/도심·산악·교량·터널 경치 (SceneBuilder)
+ * - 동적: 플레이어·교통 차량, 헤드라이트 원뿔광, 브레이크등, 언더글로우 네온,
+ *         니트로 화염, 스피드 라인, 비/눈 입자
+ */
+class HighwayGlRenderer : GLSurfaceView.Renderer {
+
+    @Volatile
+    var state: GlFrameState = GlFrameState()
+
+    @Volatile
+    private var track: Track? = null
+
+    @Volatile
+    private var car: CarSpec? = null
+
+    @Volatile
+    private var paint: PaintSpec = PaintSpec.DEFAULT
+
+    @Volatile
+    private var sceneDirty = true
+
+    @Volatile
+    private var playerDirty = true
+
+    @Volatile
+    var failed: Boolean = false
+        private set
+
+    var onFailure: (() -> Unit)? = null
+
+    private var litProgram: GlProgram? = null
+    private var glowProgram: GlProgram? = null
+    private var skyProgram: GlProgram? = null
+
+    private var sky: SkyMesh? = null
+    private var scene: SceneBuilder.Scene? = null
+    private var playerMesh: GlMesh? = null
+    private var trafficMeshes: Map<TrafficKind, List<GlMesh>> = emptyMap()
+    private var groundMesh: GlMesh? = null
+
+    private val proj = FloatArray(16)
+    private val view = FloatArray(16)
+    private val vp = FloatArray(16)
+    private val model = FloatArray(16)
+    private val mvp = FloatArray(16)
+
+    private var viewW = 1
+    private var viewH = 1
+
+    // 부드러운 카메라 추적
+    private var camX = Double.NaN
+    private var camY = 0.0
+    private var camZ = 0.0
+    private var camYaw = 0.0
+    private var lastNanos = 0L
+
+    fun setScene(track: Track, car: CarSpec, paint: PaintSpec) {
+        this.track = track
+        this.car = car
+        this.paint = paint
+        this.sceneDirty = true
+        this.camX = Double.NaN
+    }
+
+    fun setPaint(paint: PaintSpec) {
+        this.paint = paint
+        this.playerDirty = true
+    }
+
+    // ---------------------------------------------------------------- GL 생명주기
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        try {
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+            // 건물·도로를 양면으로 그린다. 메시 생성 순서에 따라 앞면이 뒤집혀도
+            // 화면에서 사라지는 일이 없도록 컬링을 끈다(삼각형 수가 적어 비용은 미미).
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
+            GLES20.glClearColor(0.02f, 0.03f, 0.06f, 1f)
+
+            litProgram = GlProgram(Shaders.LIT_VS, Shaders.LIT_FS)
+            glowProgram = GlProgram(Shaders.GLOW_VS, Shaders.GLOW_FS)
+            skyProgram = GlProgram(Shaders.SKY_VS, Shaders.SKY_FS)
+            sky = SkyMesh().also { it.upload() }
+            groundMesh = GlMesh(groundVertices()).also { it.upload() }
+            playerMesh = buildPlayerMesh()
+            trafficMeshes = TrafficKind.entries.associateWith { kind ->
+                (0 until VehicleBuilder.trafficColors.size).map { i ->
+                    VehicleBuilder.buildTraffic(kind, i).also { it.upload() }
+                }
+            }
+            sceneDirty = true
+        } catch (e: Throwable) {
+            failed = true
+            onFailure?.invoke()
+        }
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewW = max(1, width)
+        viewH = max(1, height)
+        GLES20.glViewport(0, 0, viewW, viewH)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        if (failed) return
+        val now = System.nanoTime()
+        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+        lastNanos = now
+
+        val p = litProgram ?: return
+        val gp = glowProgram ?: return
+        val sp = skyProgram ?: return
+        val t = track
+        if (t == null) {
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+            return
+        }
+        if (sceneDirty) rebuildScene(t)
+        if (playerDirty) {
+            playerDirty = false
+            playerMesh?.release()
+            playerMesh = buildPlayerMesh()
+        }
+
+        val st = state
+        val env = Environment.of(st.weather)
+        GLES20.glClearColor(env.fog[0], env.fog[1], env.fog[2], 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+
+        // ---- 카메라
+        val pose = t.poseAt(st.s)
+        val h = pose.heading
+        val playerX = pose.x + cos(h) * st.lateral
+        val playerZ = pose.y - sin(h) * st.lateral
+        val speedT = (st.speedKmh / 220.0).coerceIn(0.0, 1.0)
+        val backDist = 11.0 + speedT * 2.2
+        val eyeH = 4.35 + speedT * 0.5
+        val targetEyeX = playerX - sin(h) * backDist
+        val targetEyeZ = playerZ - cos(h) * backDist
+        if (camX.isNaN()) {
+            camX = targetEyeX
+            camZ = targetEyeZ
+            camYaw = h
+        }
+        val follow = 1.0 - exp(-6.0 * dt.toDouble())
+        camX += (targetEyeX - camX) * follow
+        camZ += (targetEyeZ - camZ) * follow
+        camY += (eyeH - camY) * follow
+        var yawDelta = h - camYaw
+        while (yawDelta > Math.PI) yawDelta -= 2 * Math.PI
+        while (yawDelta < -Math.PI) yawDelta += 2 * Math.PI
+        camYaw += yawDelta * (1.0 - exp(-9.0 * dt.toDouble()))
+
+        val shake = st.shake
+        val shakeX = sin(st.elapsed * 71.0) * shake * 0.35
+        val shakeY = cos(st.elapsed * 53.0) * shake * 0.22
+        val eyeX = camX + shakeX
+        val eyeY = camY + shakeY
+        val eyeZ = camZ
+
+        val lookAhead = 34.0
+        val lookX = eyeX + sin(camYaw) * lookAhead
+        val lookY = eyeY - 1.9 + (if (st.braking) -0.2 else 0.0)
+        val lookZ = eyeZ + cos(camYaw) * lookAhead
+
+        Matrix.perspectiveM(proj, 0, 64f, viewW.toFloat() / viewH.toFloat(), 0.25f, 3000f)
+        Matrix.setLookAtM(view, 0, eyeX.toFloat(), eyeY.toFloat(), eyeZ.toFloat(), lookX.toFloat(), lookY.toFloat(), lookZ.toFloat(), 0f, 1f, 0f)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+
+        // ---- 하늘 (깊이 쓰기 끔)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        sp.use()
+        GLES20.glUniform3f(sp.uniform("uTop"), env.skyTop[0], env.skyTop[1], env.skyTop[2])
+        GLES20.glUniform3f(sp.uniform("uHorizon"), env.skyHorizon[0], env.skyHorizon[1], env.skyHorizon[2])
+        GLES20.glUniform3f(sp.uniform("uSunColor"), env.sun[0], env.sun[1], env.sun[2])
+        GLES20.glUniform2f(sp.uniform("uSunScreen"), env.sunScreenX, env.sunScreenY)
+        GLES20.glUniform1f(sp.uniform("uNight"), env.night)
+        sky?.draw(sp)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+
+        // ---- LIT 프로그램 공통 유니폼
+        p.use()
+        GLES20.glUniform3f(p.uniform("uCamera"), eyeX.toFloat(), eyeY.toFloat(), eyeZ.toFloat())
+        GLES20.glUniform3f(p.uniform("uFogColor"), env.fog[0], env.fog[1], env.fog[2])
+        GLES20.glUniform1f(p.uniform("uFogStart"), env.fogStart)
+        GLES20.glUniform1f(p.uniform("uFogEnd"), env.fogEnd)
+        GLES20.glUniform3f(p.uniform("uLightDir"), env.light[0], env.light[1], env.light[2])
+        GLES20.glUniform1f(p.uniform("uWet"), env.wet)
+        GLES20.glUniform1f(p.uniform("uNight"), env.night)
+
+        // ---- 지면 (카메라 따라 이동하는 큰 판)
+        identity(model)
+        Matrix.translateM(model, 0, eyeX.toFloat(), -0.12f, eyeZ.toFloat())
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+        groundMesh?.draw(p)
+
+        // ---- 정적 장면
+        identity(model)
+        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, vp, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+        scene?.road?.draw(p)
+        scene?.scenery?.draw(p)
+
+        // ---- 교통 차량
+        for (v in st.traffic) {
+            if (v.s < st.s - 160.0 || v.s > st.s + 900.0) continue
+            val tp = t.poseAt(v.s)
+            val lat = t.laneCenterAt(v.laneF, v.s)
+            val vx = tp.x + cos(tp.heading) * lat
+            val vz = tp.y - sin(tp.heading) * lat
+            val meshes = trafficMeshes[v.kind] ?: continue
+            val mesh = meshes[((v.colorSeed % meshes.size) + meshes.size) % meshes.size]
+            carModel(model, vx, 0.0, vz, tp.heading)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+            GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+            mesh.draw(p)
+        }
+
+        // ---- 플레이어 차량
+        val roll = (pose.curvature * st.speedKmh * st.speedKmh * 0.00055).coerceIn(-0.10, 0.10)
+        carModel(model, playerX, 0.0, playerZ, h, rollDeg = (-roll * 57.2958).toFloat(), pitchDeg = if (st.braking) 1.6f else 0f)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+        playerMesh?.draw(p)
+
+        // ---- 정적 빛무리(가로등·네온·항공등)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        gp.use()
+        GLES20.glUniformMatrix4fv(gp.uniform("uMVP"), 1, false, vp, 0)
+        scene?.glows?.draw(gp)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+
+        // ---- 동적 빛: 헤드라이트·브레이크·언더글로우·니트로·차량 후미등·아이템
+        drawDynamicGlows(gp, t, st, playerX, playerZ, h, pose.curvature)
+
+        // ---- 스피드 라인 / 비
+        drawParticles(gp, env, st)
+    }
+
+    // ---------------------------------------------------------------- 장면 재구성
+
+    private fun rebuildScene(t: Track) {
+        sceneDirty = false
+        val old = scene
+        scene = SceneBuilder.build(t, t.scenery)
+        old?.release()
+        playerMesh?.release()
+        playerMesh = buildPlayerMesh()
+        playerDirty = false
+    }
+
+    private fun buildPlayerMesh(): GlMesh? {
+        val c = car ?: return null
+        return VehicleBuilder.buildPlayer(c, paint).also { it.upload() }
+    }
+
+    // ---------------------------------------------------------------- 동적 빛
+
+    private fun drawDynamicGlows(
+        gp: GlProgram,
+        t: Track,
+        st: GlFrameState,
+        playerX: Double,
+        playerZ: Double,
+        heading: Double,
+        curvature: Double,
+    ) {
+        val b = GlowBuilder(4096)
+        val c = car ?: return
+        val l = c.lengthM
+        val w = c.widthM
+        val fx = sin(heading)
+        val fz = cos(heading)
+        val rx = cos(heading)
+        val rz = -sin(heading)
+        fun wp(dx: Double, y: Float, dz: Double): FloatArray = floatArrayOf(
+            (playerX + rx * dx + fx * dz).toFloat(), y, (playerZ + rz * dx + fz * dz).toFloat(),
+        )
+
+        // 헤드라이트 원뿔광(노면에 깔리는 두 개의 부채꼴)
+        for (side in intArrayOf(-1, 1)) {
+            val ox = side * (w / 2 - 0.32)
+            val nearL = wp(ox - 0.18, 0.10f, l / 2)
+            val nearR = wp(ox + 0.18, 0.10f, l / 2)
+            val farL = wp(ox - 1.55, 0.10f, l / 2 + 17.0)
+            val farR = wp(ox + 1.55, 0.10f, l / 2 + 17.0)
+            val warm = 1.0f
+            b.quad(nearL, farL, farR, nearR, warm, 0.94f, 0.72f, 0.20f)
+            // 공기 중 빛줄기
+            val a0 = wp(ox, 0.62f, l / 2)
+            val a1 = wp(ox - 1.4, 0.05f, l / 2 + 12.0)
+            val a2 = wp(ox + 1.4, 0.05f, l / 2 + 12.0)
+            b.triangle(a0[0], a0[1], a0[2], a1[0], a1[1], a1[2], a2[0], a2[1], a2[2], 1f, 0.95f, 0.8f, 0.12f)
+        }
+
+        // 브레이크등 광
+        if (st.braking) {
+            for (side in intArrayOf(-1, 1)) {
+                val p = wp(side * (w / 2 - 0.32), 0.72f, -l / 2 - 0.1)
+                glowBillboard(b, p[0], p[1], p[2], 0.55f, 1f, 0.1f, 0.06f, 0.55f)
+            }
+        }
+
+        // 언더글로우 네온
+        if (paint.hasGlow) {
+            val gc = paint.glowColor
+            val a = 0.5f
+            val p0 = wp(-w / 2 - 0.25, 0.06f, -l / 2 - 0.4)
+            val p1 = wp(w / 2 + 0.25, 0.06f, -l / 2 - 0.4)
+            val p2 = wp(w / 2 + 0.35, 0.06f, l / 2 + 0.4)
+            val p3 = wp(-w / 2 - 0.35, 0.06f, l / 2 + 0.4)
+            b.quad(p0, p1, p2, p3, gc.red, gc.green, gc.blue, a)
+            val halo = wp(0.0, 0.05f, 0.0)
+            glowBillboard(b, halo[0], halo[1], halo[2], 2.6f, gc.red, gc.green, gc.blue, 0.22f)
+        }
+
+        // 니트로 화염
+        if (st.nitroActive) {
+            val flicker = 0.75f + 0.25f * sin(st.elapsed * 42.0).toFloat()
+            for (side in intArrayOf(-1, 1)) {
+                val px = side * (w / 2 - 0.34)
+                val base = wp(px, 0.42f, -l / 2 - 0.05)
+                val t1 = wp(px * 0.8, 0.40f, -l / 2 - 1.9 * flicker)
+                val t2 = wp(px * 1.15, 0.52f, -l / 2 - 1.4 * flicker)
+                b.triangle(base[0], base[1], base[2], t1[0], t1[1], t1[2], t2[0], t2[1], t2[2], 0.35f, 0.70f, 1.0f, 0.75f)
+                val t3 = wp(px * 0.95, 0.44f, -l / 2 - 1.1 * flicker)
+                b.triangle(base[0], base[1], base[2], t3[0], t3[1], t3[2], t2[0], t2[1], t2[2], 1.0f, 0.65f, 0.2f, 0.65f)
+            }
+        }
+
+        // 교통 차량 후미등 / 전조등
+        for (v in st.traffic) {
+            if (v.s < st.s - 160.0 || v.s > st.s + 500.0) continue
+            val tp = t.poseAt(v.s)
+            val lat = t.laneCenterAt(v.laneF, v.s)
+            val cx = tp.x + cos(tp.heading) * lat
+            val cz = tp.y - sin(tp.heading) * lat
+            val ch = tp.heading
+            val cfx = sin(ch)
+            val cfz = cos(ch)
+            val crx = cos(ch)
+            val crz = -sin(ch)
+            val halfL = v.kind.lengthM / 2
+            val halfW = v.kind.widthM / 2
+            for (side in intArrayOf(-1, 1)) {
+                val bx = cx + crx * side * (halfW - 0.3) - cfx * halfL
+                val bz = cz + crz * side * (halfW - 0.3) - cfz * halfL
+                glowBillboard(b, bx.toFloat(), 0.75f, bz.toFloat(), 0.42f, 1f, 0.13f, 0.10f, if (v.braking) 0.8f else 0.4f)
+            }
+        }
+
+        // 아이템(코인·수리·터보)
+        for (item in st.items) {
+            if (abs(item.s - st.s) > 420.0) continue
+            val ip = t.poseAt(item.s)
+            val ix = ip.x + cos(ip.heading) * item.lateral
+            val iz = ip.y - sin(ip.heading) * item.lateral
+            val (r, g, bl) = when (item.type) {
+                ItemType.COIN -> Triple(1f, 0.78f, 0.15f)
+                ItemType.REPAIR -> Triple(0.3f, 1f, 0.5f)
+                ItemType.TURBO -> Triple(0.4f, 0.85f, 1f)
+            }
+            glowBillboard(b, ix.toFloat(), 0.75f, iz.toFloat(), 0.75f, r, g, bl, 0.5f)
+        }
+
+        val mesh = GlowMesh(b.build())
+        mesh.upload()
+        gp.use()
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glUniformMatrix4fv(gp.uniform("uMVP"), 1, false, vp, 0)
+        mesh.draw(gp)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        mesh.release()
+    }
+
+    private fun glowBillboard(
+        b: GlowBuilder,
+        x: Float, y: Float, z: Float,
+        size: Float,
+        r: Float, g: Float, bl: Float,
+        a: Float,
+    ) {
+        // 월드 축에 정렬된 두 장(카메라 각도에 따라 한 장은 측면이 보인다)
+        b.quad(
+            floatArrayOf(x - size, y - size, z), floatArrayOf(x + size, y - size, z),
+            floatArrayOf(x + size, y + size, z), floatArrayOf(x - size, y + size, z),
+            r, g, bl, a,
+        )
+        b.quad(
+            floatArrayOf(x, y - size, z - size), floatArrayOf(x, y - size, z + size),
+            floatArrayOf(x, y + size, z + size), floatArrayOf(x, y + size, z - size),
+            r, g, bl, a * 0.9f,
+        )
+    }
+
+    // ---------------------------------------------------------------- 파티클
+
+    private fun drawParticles(gp: GlProgram, env: Environment, st: GlFrameState) {
+        val speedT = (st.speedKmh / 240.0).coerceIn(0.0, 1.0)
+        val b = GlowBuilder(8192)
+        var any = false
+
+        // 스피드 라인: 카메라 앞쪽에 길게 늘어선 선
+        if (speedT > 0.42 || st.nitroActive) {
+            val count = 46
+            val strength = ((speedT - 0.42) / 0.58).coerceIn(0.0, 1.0).toFloat() +
+                (if (st.nitroActive) 0.4f else 0f)
+            for (i in 0 until count) {
+                val seed = i * 7919
+                val ang = SceneryHashUnit(seed, 3) * Math.PI * 2
+                val rad = 1.2 + SceneryHashUnit(seed, 5) * 3.6
+                val zOff = 6.0 + ((st.elapsed * (28.0 + speedT * 70.0) + i * 7.3) % 90.0)
+                val dx = cos(ang) * rad
+                val dy = sin(ang) * rad * 0.55
+                val len = 5.0 + speedT * 16.0
+                val x0 = camX + sin(camYaw) * zOff + cos(camYaw) * dx
+                val z0 = camZ + cos(camYaw) * zOff - sin(camYaw) * dx
+                val x1 = camX + sin(camYaw) * (zOff + len) + cos(camYaw) * dx
+                val z1 = camZ + cos(camYaw) * (zOff + len) - sin(camYaw) * dx
+                val y0 = (camY + dy).toFloat()
+                b.triangle(
+                    x0.toFloat(), y0, z0.toFloat(),
+                    x1.toFloat(), y0, z1.toFloat(),
+                    x1.toFloat(), y0 + 0.10f, z1.toFloat(),
+                    0.75f, 0.90f, 1f, 0.05f * strength,
+                )
+                any = true
+            }
+        }
+
+        // 비 / 눈
+        when (env.precip) {
+            1 -> {
+                val count = 260
+                for (i in 0 until count) {
+                    val seed = i * 1487
+                    val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
+                    val rad = 1.0 + SceneryHashUnit(seed, 2) * 26.0
+                    val fall = (st.elapsed * 26.0 + i * 1.7) % 34.0
+                    val x = camX + cos(camYaw) * cos(ang) * rad + sin(camYaw) * (4.0 + fall)
+                    val z = camZ - sin(camYaw) * cos(ang) * rad + cos(camYaw) * (4.0 + fall)
+                    val y = (camY + 14.0 - fall * 0.7).toFloat()
+                    b.triangle(
+                        x.toFloat(), y, z.toFloat(),
+                        x.toFloat() + 0.05f, y - 1.5f, z.toFloat(),
+                        x.toFloat() - 0.05f, y - 1.5f, z.toFloat(),
+                        0.62f, 0.74f, 0.92f, 0.28f,
+                    )
+                    any = true
+                }
+            }
+            2 -> {
+                val count = 220
+                for (i in 0 until count) {
+                    val seed = i * 3571
+                    val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
+                    val rad = 1.0 + SceneryHashUnit(seed, 2) * 24.0
+                    val fall = (st.elapsed * 5.0 + i * 1.3) % 30.0
+                    val x = camX + cos(camYaw) * cos(ang) * rad + sin(camYaw) * (5.0 + fall)
+                    val z = camZ - sin(camYaw) * cos(ang) * rad + cos(camYaw) * (5.0 + fall)
+                    val y = (camY + 12.0 - fall * 0.55).toFloat()
+                    b.quad(
+                        floatArrayOf(x.toFloat() - 0.11f, y, z.toFloat()),
+                        floatArrayOf(x.toFloat() + 0.11f, y, z.toFloat()),
+                        floatArrayOf(x.toFloat() + 0.11f, y + 0.11f, z.toFloat()),
+                        floatArrayOf(x.toFloat() - 0.11f, y + 0.11f, z.toFloat()),
+                        0.92f, 0.96f, 1f, 0.55f,
+                    )
+                    any = true
+                }
+            }
+        }
+        if (!any) return
+        val mesh = GlowMesh(b.build())
+        mesh.upload()
+        gp.use()
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
+        GLES20.glDepthMask(false)
+        GLES20.glUniformMatrix4fv(gp.uniform("uMVP"), 1, false, vp, 0)
+        mesh.draw(gp)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        mesh.release()
+    }
+
+    // ---------------------------------------------------------------- 도우미
+
+    private fun groundVertices(): FloatArray {
+        val b = MeshBuilder(64)
+        val s = 2400f
+        b.quad(
+            floatArrayOf(-s, 0f, -s), floatArrayOf(s, 0f, -s),
+            floatArrayOf(s, 0f, s), floatArrayOf(-s, 0f, s),
+            0f, 1f, 0f, 0.045f, 0.065f, 0.055f, GlFormat.FLAG_MATTE,
+        )
+        return b.build()
+    }
+
+    private fun carModel(
+        out: FloatArray,
+        x: Double,
+        y: Double,
+        z: Double,
+        heading: Double,
+        rollDeg: Float = 0f,
+        pitchDeg: Float = 0f,
+    ) {
+        identity(out)
+        Matrix.translateM(out, 0, x.toFloat(), y.toFloat(), z.toFloat())
+        Matrix.rotateM(out, 0, (heading * 180.0 / Math.PI).toFloat(), 0f, 1f, 0f)
+        if (rollDeg != 0f) Matrix.rotateM(out, 0, rollDeg, 0f, 0f, 1f)
+        if (pitchDeg != 0f) Matrix.rotateM(out, 0, pitchDeg, 1f, 0f, 0f)
+    }
+
+    private fun identity(m: FloatArray) {
+        Matrix.setIdentityM(m, 0)
+    }
+
+    private fun SceneryHashUnit(a: Int, b: Int): Double {
+        var h = a * 374761393 + b * 668265263
+        h = (h xor (h ushr 13)) * 1274126177
+        val v = (h xor (h ushr 16)) and 0x7fffffff
+        return v / 2147483647.0
+    }
+
+    /** 날씨별 하늘·안개·조명. */
+    class Environment(
+        val skyTop: FloatArray,
+        val skyHorizon: FloatArray,
+        val fog: FloatArray,
+        val sun: FloatArray,
+        val light: FloatArray,
+        val sunScreenX: Float,
+        val sunScreenY: Float,
+        val night: Float,
+        val wet: Float,
+        val fogStart: Float,
+        val fogEnd: Float,
+        val precip: Int,
+    ) {
+        companion object {
+            fun of(w: WeatherType): Environment = when (w) {
+                WeatherType.CLEAR -> Environment(
+                    skyTop = floatArrayOf(0.015f, 0.03f, 0.085f),
+                    skyHorizon = floatArrayOf(0.22f, 0.18f, 0.24f),
+                    fog = floatArrayOf(0.10f, 0.12f, 0.18f),
+                    sun = floatArrayOf(1.0f, 0.72f, 0.42f),
+                    light = floatArrayOf(-0.35f, 0.55f, -0.75f),
+                    sunScreenX = 0.55f, sunScreenY = 0.06f,
+                    night = 0.75f, wet = 0.18f, fogStart = 220f, fogEnd = 1900f, precip = 0,
+                )
+                WeatherType.RAIN -> Environment(
+                    skyTop = floatArrayOf(0.03f, 0.045f, 0.08f),
+                    skyHorizon = floatArrayOf(0.16f, 0.19f, 0.25f),
+                    fog = floatArrayOf(0.11f, 0.13f, 0.17f),
+                    sun = floatArrayOf(0.55f, 0.62f, 0.75f),
+                    light = floatArrayOf(-0.2f, 0.65f, -0.7f),
+                    sunScreenX = 0.35f, sunScreenY = 0.18f,
+                    night = 0.85f, wet = 1.0f, fogStart = 80f, fogEnd = 950f, precip = 1,
+                )
+                WeatherType.SNOW -> Environment(
+                    skyTop = floatArrayOf(0.09f, 0.12f, 0.18f),
+                    skyHorizon = floatArrayOf(0.42f, 0.46f, 0.55f),
+                    fog = floatArrayOf(0.40f, 0.44f, 0.52f),
+                    sun = floatArrayOf(0.85f, 0.90f, 1.0f),
+                    light = floatArrayOf(-0.1f, 0.8f, -0.6f),
+                    sunScreenX = 0.3f, sunScreenY = 0.25f,
+                    night = 0.35f, wet = 0.55f, fogStart = 45f, fogEnd = 620f, precip = 2,
+                )
+                WeatherType.WIND -> Environment(
+                    skyTop = floatArrayOf(0.02f, 0.035f, 0.075f),
+                    skyHorizon = floatArrayOf(0.20f, 0.19f, 0.22f),
+                    fog = floatArrayOf(0.12f, 0.13f, 0.17f),
+                    sun = floatArrayOf(1.0f, 0.80f, 0.55f),
+                    light = floatArrayOf(-0.6f, 0.45f, -0.65f),
+                    sunScreenX = 0.7f, sunScreenY = 0.08f,
+                    night = 0.7f, wet = 0.25f, fogStart = 180f, fogEnd = 1500f, precip = 0,
+                )
+            }
+        }
+    }
+}

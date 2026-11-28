@@ -6,9 +6,11 @@ import com.highwaydash.app.core.Vec2
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /** 트랙 위 한 점. s = 출발점에서의 주행 거리(m). */
 data class TrackPoint(
@@ -17,6 +19,10 @@ data class TrackPoint(
     val y: Double,
     val heading: Double,
     val curvature: Double,
+    /** v0.3.0: 이 지점의 실제 차선 수(전이 구간에서는 소수). */
+    val lanes: Double = 0.0,
+    /** v0.3.0: 이 지점의 도로 반폭(m) = lanes × 차선폭 / 2. */
+    val halfWidthM: Double = 0.0,
 )
 
 data class TrackPose(
@@ -68,9 +74,51 @@ class Track(
         lanes = lanes,
         points = points,
     ),
+    /** v0.3.0: 구간별 실제 차선 수 프로파일(넓어짐·좁아짐 포함). */
+    val laneProfile: LaneProfile = LaneProfile.constant(lanes, laneWidthM, points.last().s),
 ) {
     val length: Double get() = points.last().s
+
+    /** 기준 폭(프로파일 생성에 쓴 대표 차선 수). 런타임 폭은 [widthAt]을 쓴다. */
     val width: Double get() = lanes * laneWidthM
+
+    /** [s] 위치의 실제 차선 수(테이퍼 구간에서는 소수). */
+    fun lanesAt(s: Double): Double = laneProfile.lanesAt(s)
+
+    /** [s] 위치의 도로 반폭(m). 가드레일·차선 배치는 모두 이 값을 쓴다. */
+    fun halfWidthAt(s: Double): Double = laneProfile.halfWidthAt(s)
+
+    fun widthAt(s: Double): Double = halfWidthAt(s) * 2.0
+
+    fun laneCountAt(s: Double): Int = laneProfile.laneCountAt(s)
+
+    /** [s]에서 차선 [lane] 중심의 좌우 오프셋(m). 왼쪽이 음수. */
+    fun laneCenterAt(lane: Double, s: Double): Double = laneProfile.laneCenterAt(lane, s)
+
+    /** [s] 앞쪽 [ahead]m 안의 첫 차선 변화(합류·축소 안내용). */
+    fun laneTransitionNear(s: Double, ahead: Double = 120.0): LaneTransition? =
+        laneProfile.transitionNear(s, ahead)
+
+    /** "4~6차선" 처럼 코스 전체의 차선 범위를 한 줄로. */
+    val laneRangeLabel: String
+        get() {
+            val a = laneProfile.minLanes.toInt()
+            val b = laneProfile.maxLanes.toInt()
+            return if (a == b) "${b}차선" else "${a}~${b}차선"
+        }
+
+    /**
+     * 시각 투영용 곡률. 물리 곡률을 부드럽게 포화시켜, 화면 먼 쪽 도로가
+     * 90도 이상 꺾여 보이지 않게 한다(상한 초과분은 25%만 반영).
+     */
+    fun visualCurvatureAt(s: Double, capK: Double = 1.0 / 150.0): Double {
+        val k = poseAt(s).curvature
+        val a = abs(k)
+        if (a <= capK) return k
+        val soft = capK + (a - capK) * 0.25
+        val limited = min(soft, capK * 2.2)
+        return if (k >= 0.0) limited else -limited
+    }
 
     fun poseAt(s: Double): TrackPose {
         val n = points.size
@@ -104,7 +152,7 @@ class Track(
         return lo
     }
 
-    /** 차선 중앙의 좌우 오프셋(m). 왼쪽이 음수. */
+    /** 차선 중앙의 좌우 오프셋(m). 왼쪽이 음수. (코스 전체 기준) */
     fun laneCenterM(lane: Int): Double {
         val total = lanes * laneWidthM
         return -total / 2.0 + laneWidthM * (lane + 0.5)
@@ -135,8 +183,17 @@ object TrackBuilder {
 
     private const val SMOOTH_PASSES = 10
     private const val SMOOTH_RADIUS = 30 // ±90m
-    private const val MIN_RADIUS_M = 90.0
-    private const val RELAX_ITERS = 140
+
+    /**
+     * 최소 회전반경. v0.3.0에서 90m -> 110m로 올렸다. 실제 도로보다 완만한 곡선이 되지만
+     * 고리를 잘라낸 연결점에서 급격한 꺾임이 남지 않도록, 아케이드 주행감과 형상 안정성의
+     * 균형을 잡은 값이다.
+     */
+    const val MIN_RADIUS_M = 110.0
+    private const val RELAX_ITERS = 320
+
+    /** 3m 간격에서 이 각도(도)를 넘는 방향 전환은 스파이크로 보고 국소 평활한다. */
+    private const val SPIKE_TURN_DEG = 3.2
 
     fun build(
         id: String,
@@ -150,14 +207,53 @@ object TrackBuilder {
         val flat = Geo.project(origin, route.points)
 
         var path = resample(flat, STEP)
-        path = cutLoops(path)
+        // 고리를 잘라낸 위치를 기억해 두고, 그 주변을 넓게 다시 이어 붙인다.
+        val junctions = ArrayList<Int>()
+        path = cutLoops(path, junctions)
+        path = blendJunctions(path, junctions)
         path = resample(path, STEP)
         repeat(SMOOTH_PASSES) { path = boxSmooth(path, SMOOTH_RADIUS) }
         path = relaxCurvature(path, MIN_RADIUS_M, RELAX_ITERS)
+        // 1차로 걸러지지 않은 넓은 고리(왕복 20m 안쪽의 유턴)를 한 번 더 잘라낸다.
+        // 이 단계를 건너뛰면 유턴이 작은 원점으로 뭉개져 화면에서 급꺾임으로 보인다.
+        val lateJunctions = ArrayList<Int>()
+        path = cutLoops(path, lateJunctions, maxGapM = 26.0, minTurnDeg = 115.0)
+        path = cutClosedLoops(path, lateJunctions)
+        path = blendJunctions(path, lateJunctions)
+        // 평활 과정에서 유턴이 한 점으로 뭉개지면 점 간격이 1m 아래로 줄면서
+        // 방향이 요동친다. 간격을 균일하게 다시 세우고 스파이크를 지운 뒤,
+        // 마지막으로 방향(헤딩)을 저역 통과 + 곡률 제한해 도로를 다시 세운다.
+        // 이 단계 덕분에 곡률이 구조적으로 1/130m를 넘을 수 없어 급꺾임이 남지 않는다.
+        path = rebuildSmooth(stabilize(path))
 
-        val points = buildPoints(path)
+        var points = buildPoints(path)
         val length = points.last().s
         val roadClass = RoadClass.fromSpeed(route.meanSpeedKmh)
+        val scenery = SceneryPlanner.build(
+            segmentId = route.id,
+            fromName = route.fromName,
+            toName = route.toName,
+            length = length,
+            meanSpeedKmh = route.meanSpeedKmh,
+            lanes = roadClass.lanes,
+            points = points,
+        )
+        // 실제 차선 정보가 있으면 쓰고, 없으면 도로 등급·지형으로 현실적인 변화를 합성한다.
+        // 표본의 s는 경로 거리 기준이므로, 평활·절단으로 달라진 트랙 길이에 비례해 옮긴다.
+        val laneScale = if (route.distanceMeters > 1.0) length / route.distanceMeters else 1.0
+        val laneSamples = route.laneSamples
+            .map { it.copy(s = (it.s * laneScale).coerceIn(0.0, length)) }
+            .ifEmpty { LanePlanner.synthesizeSamples(length, roadClass.lanes, scenery) }
+        val laneProfile = LanePlanner.build(
+            length = length,
+            baseLanes = roadClass.lanes,
+            laneWidthM = roadClass.laneWidthM,
+            samples = laneSamples,
+            scenery = scenery,
+        )
+        points = points.map {
+            it.copy(lanes = laneProfile.lanesAt(it.s), halfWidthM = laneProfile.halfWidthAt(it.s))
+        }
         val difficulty = gradeDifficulty(points, length, roadClass)
 
         return Track(
@@ -175,15 +271,8 @@ object TrackBuilder {
             meanSpeedKmh = route.meanSpeedKmh,
             startPoint = route.points.first(),
             endPoint = route.points.last(),
-            scenery = SceneryPlanner.build(
-                segmentId = route.id,
-                fromName = route.fromName,
-                toName = route.toName,
-                length = length,
-                meanSpeedKmh = route.meanSpeedKmh,
-                lanes = roadClass.lanes,
-                points = points,
-            ),
+            scenery = scenery,
+            laneProfile = laneProfile,
         )
     }
 
@@ -216,7 +305,12 @@ object TrackBuilder {
 
     // ---------------------------------------------------------------- 고리 잘라내기
 
-    private fun cutLoops(input: List<Vec2>): List<Vec2> {
+    private fun cutLoops(
+        input: List<Vec2>,
+        junctions: MutableList<Int> = ArrayList(),
+        maxGapM: Double = 12.0,
+        minTurnDeg: Double = 130.0,
+    ): List<Vec2> {
         val path = ArrayList(input)
         if (path.size < 80) return path
         val cells = HashMap<Long, MutableList<Int>>()
@@ -233,16 +327,17 @@ object TrackBuilder {
             var cutAt = -1
             for (j in cands) {
                 if (j >= i - 45) continue
-                if (path[j].distanceTo(p) > 12.0) continue
+                if (path[j].distanceTo(p) > maxGapM) continue
                 val hNow = Geo.headingOf(path[i - 2], path[i])
                 val hThen = Geo.headingOf(path[max(0, j - 1)], path[min(path.size - 1, j + 1)])
-                if (angleDiff(hNow, hThen) > Math.toRadians(130.0)) {
+                if (angleDiff(hNow, hThen) > Math.toRadians(minTurnDeg)) {
                     cutAt = j
                     break
                 }
             }
             if (cutAt >= 0) {
                 path.subList(cutAt + 1, i).clear()
+                junctions.add(cutAt)
                 cuts++
                 rebuildCells(path, cells)
                 i = cutAt + 1
@@ -251,6 +346,180 @@ object TrackBuilder {
             i++
         }
         return path
+    }
+
+    /**
+     * 고리를 잘라낸 연결점 주변을 넓게(±[radius]점) 다시 이어 붙인다.
+     *
+     * 잘라내기만 하면 두 구간이 직선 현(chord)으로 이어져 방향이 갑자기 꺾인다.
+     * 연결점에서 멀어질수록 약해지는 코사인 창으로 라플라시안 평활을 반복해,
+     * 현이 완만한 곡선으로 바뀌게 한다. 이 처리가 없으면 미니맵에 90도 꺾인 선과
+     * 원근 화면의 기형적인 도로가 생긴다.
+     */
+    private fun blendJunctions(pts: List<Vec2>, junctions: List<Int>, radius: Int = 46): List<Vec2> {
+        if (junctions.isEmpty() || pts.size < radius * 2 + 4) return pts
+        val p = ArrayList(pts)
+        for (j0 in junctions) {
+            val center = j0.coerceIn(4, p.size - 5)
+            repeat(4) {
+                val src = ArrayList(p)
+                val lo = (center - radius).coerceAtLeast(1)
+                val hi = (center + radius).coerceAtMost(p.size - 2)
+                for (i in lo..hi) {
+                    val d = abs(i - center).toDouble() / radius
+                    // 중심에서 1.0, 가장자리에서 0.0. 코사인 창으로 부드럽게.
+                    val w = 0.62 * (0.5 * (1.0 + kotlin.math.cos(PI * d)))
+                    if (w <= 1e-4) continue
+                    p[i] = Vec2(
+                        src[i].x + w * ((src[i - 1].x + src[i + 1].x) / 2.0 - src[i].x),
+                        src[i].y + w * ((src[i - 1].y + src[i + 1].y) / 2.0 - src[i].y),
+                    )
+                }
+            }
+        }
+        return p
+    }
+
+    /**
+     * 3m 간격에서 [SPIKE_TURN_DEG]도 넘게 꺾이는 지점을 찾아 국소 평활한다.
+     * 고리 절단·평활 과정에서 남은 마지막 스파이크를 지우는 안전장치다.
+     */
+    /**
+     * 반지름이 작은 클로버잎·램프처럼 **한 바퀴 돌아 제자리로 돌아오는** 구간을 잘라낸다.
+     *
+     * 기존 [cutLoops]는 비교 창을 45점(135m)으로 제한해, 반지름 35m 안팎의 작은 루프는
+     * 걸러내지 못했다. 그런 루프는 평활 과정에서 점들이 서로 밀어내며 초당 수십 도씩
+     * 방향이 튀는 지그재그로 바뀌어 화면에 급꺾임으로 보인다. 여기서는
+     *  - 75~420m 전의 점과 22m 안쪽으로 다시 만나고,
+     *  - 그 사이 누적 회전이 160도를 넘으면
+     * 한 바퀴 돈 것으로 보고 그 구간을 지우고 양 끝을 붙인다.
+     */
+    private fun cutClosedLoops(pts: List<Vec2>, junctions: MutableList<Int>): List<Vec2> {
+        val path = ArrayList(pts)
+        if (path.size < 120) return path
+        val h = DoubleArray(path.size)
+        for (i in 1 until path.size) h[i] = atan2(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y)
+        if (path.size > 1) h[0] = h[1]
+        var i = 30
+        var cuts = 0
+        while (i < path.size && cuts < 20) {
+            val from = max(20, i - 140)
+            var bestD = 22.0
+            var bestJ = -1
+            for (j in from until i - 19) {
+                val d = path[j].distanceTo(path[i])
+                if (d < bestD) {
+                    bestD = d
+                    bestJ = j
+                }
+            }
+            if (bestJ >= 0) {
+                var turn = 0.0
+                for (k in bestJ + 1..i) turn += abs(shortAngle(h[k] - h[k - 1]))
+                if (turn > Math.toRadians(160.0)) {
+                    path.subList(bestJ + 1, i).clear()
+                    junctions.add(bestJ)
+                    cuts++
+                    i = (bestJ + 1).coerceAtLeast(1)
+                    continue
+                }
+            }
+            i++
+        }
+        return path
+    }
+
+    /**
+     * 헤딩을 넓게 저역 통과시킨 뒤 곡률을 [minRadius] 이하로 제한하면서
+     * 3m 간격으로 도로를 다시 그린다.
+     *
+     * 위치를 직접 평활하면 급한 루프에서 점들이 서로 밀려 지그재그가 생기지만,
+     * 방향을 평활하고 그 방향으로 다시 걸어가면 형상이 구조적으로 매끄럽다.
+     * 각 점의 방향 전환은 STEP/minRadius(기본 1.32도)를 넘지 않는다.
+     */
+    private fun rebuildSmooth(pts: List<Vec2>, minRadius: Double = 130.0): List<Vec2> {
+        val n = pts.size
+        if (n < 12) return pts
+        val h = DoubleArray(n)
+        for (i in 1 until n) h[i] = atan2(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+        h[0] = h[1]
+        for (i in 1 until n) h[i] = h[i - 1] + shortAngle(h[i] - h[i - 1])
+        var hs = h
+        repeat(3) { hs = boxSmoothDouble(hs, 18) }
+        val limit = STEP / minRadius
+        val out = ArrayList<Vec2>(n)
+        out.add(pts.first())
+        var heading = hs[0]
+        for (i in 1 until n) {
+            heading += (hs[i] - hs[i - 1]).coerceIn(-limit, limit)
+            val prev = out[out.size - 1]
+            out.add(Vec2(prev.x + STEP * sin(heading), prev.y + STEP * cos(heading)))
+        }
+        return out
+    }
+
+    /**
+     * 점 간격을 3m로 다시 세우고 스파이크를 지우는 것을, 방향 전환이 안정될 때까지 반복한다.
+     * 유턴·클로버잎처럼 평활로 바뀌어 버린 구간도 여기서 매끄러운 곡선으로 정리된다.
+     */
+    private fun stabilize(input: List<Vec2>): List<Vec2> {
+        var p = collapseShort(input)
+        p = resample(p, STEP)
+        return despike(p)
+    }
+
+    /** 점 사이 거리가 너무 짧으면(평활로 한 점에 몰린 경우) 버린다. */
+    private fun collapseShort(pts: List<Vec2>, minGap: Double = 1.2): List<Vec2> {
+        if (pts.size < 3) return pts
+        val out = ArrayList<Vec2>(pts.size)
+        out.add(pts.first())
+        for (i in 1 until pts.size - 1) {
+            if (pts[i].distanceTo(out.last()) >= minGap) out.add(pts[i])
+        }
+        val last = pts.last()
+        if (last.distanceTo(out.last()) > 1e-6) out.add(last)
+        return out
+    }
+
+    private fun maxTurnDeg(pts: List<Vec2>): Double {
+        var maxDeg = 0.0
+        for (i in 2 until pts.size - 1) {
+            val hPrev = atan2(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+            val hNext = atan2(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+            maxDeg = max(maxDeg, Math.toDegrees(abs(shortAngle(hNext - hPrev))))
+        }
+        return maxDeg
+    }
+
+    private fun despike(pts: List<Vec2>): List<Vec2> {
+        val n = pts.size
+        if (n < 40) return pts
+        var p = ArrayList(pts)
+        val limit = Math.toRadians(SPIKE_TURN_DEG)
+        repeat(24) {
+            var fixed = 0
+            val src = ArrayList(p)
+            for (i in 2 until n - 2) {
+                val hPrev = atan2(src[i].x - src[i - 1].x, src[i].y - src[i - 1].y)
+                val hNext = atan2(src[i + 1].x - src[i].x, src[i + 1].y - src[i].y)
+                if (abs(shortAngle(hNext - hPrev)) <= limit) continue
+                fixed++
+                // ±5점 가중 평균으로 스파이크만 눌러준다.
+                var sx = 0.0
+                var sy = 0.0
+                var wsum = 0.0
+                for (k in -5..5) {
+                    val j = (i + k).coerceIn(1, n - 2)
+                    val w = 1.0 - abs(k) * 0.12
+                    sx += src[j].x * w
+                    sy += src[j].y * w
+                    wsum += w
+                }
+                p[i] = Vec2(sx / wsum, sy / wsum)
+            }
+            if (fixed == 0) return p
+        }
+        return p
     }
 
     private fun cellKey(p: Vec2): Long {

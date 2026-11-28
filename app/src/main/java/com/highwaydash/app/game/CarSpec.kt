@@ -18,6 +18,12 @@ data class CarSpec(
     val accentColor: Color,
     val lengthM: Double = 4.5,
     val widthM: Double = 1.9,
+    /** v0.3.0: 타이어·서스펜션 튜닝이 올리는 노면 그립 배율(기본 1.0). */
+    val grip: Double = 1.0,
+    /** v0.3.0: 니트로 부스트 배율(기본 1.0). */
+    val nitroBoost: Double = 1.0,
+    /** v0.3.0: 니트로 소모 배율. 낮을수록 오래 간다(기본 1.0). */
+    val nitroDrain: Double = 1.0,
 ) {
     val topSpeedMps: Double get() = topSpeedKmh / 3.6
 }
