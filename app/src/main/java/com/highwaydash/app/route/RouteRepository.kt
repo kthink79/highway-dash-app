@@ -38,8 +38,7 @@ class RouteRepository {
         }
     }
 
-    suspend fun findCourses(from: Place, to: Place): CourseSet = withContext(Dispatchers.Default) {
-        val key = "${from.lat.round5()},${from.lon.round5()}->${to.lat.round5()},${to.lon.round5()}"
+    suspend fun findCourses(from: Place, to: Place): CourseSet = withContext(Dispatchers.Default) {        val key = "${from.lat.round5()},${from.lon.round5()}->${to.lat.round5()},${to.lon.round5()}"
         cache[key]?.let { return@withContext it }
 
         val geometries = runCatching { fetchLive(from, to) }.getOrNull()
@@ -67,6 +66,12 @@ class RouteRepository {
         cache[key] = result
         result
     }
+
+    /**
+     * v0.4.0: 저장해 둔 구간을 다시 불러온다.
+     * 좌표만 저장하고 경로 포인트는 저장하지 않으므로, 여기서 실제 경로를 생성(또는 캐시 사용)한다.
+     */
+    suspend fun findCourses(route: SavedRoute): CourseSet = findCourses(route.from, route.to)
 
     // ------------------------------------------------------------------ OSRM
 

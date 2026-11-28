@@ -477,7 +477,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // 아이템(코인·수리·터보)
+        // 아이템(코인·수리·터보·반자율·FSD·스노우타이어·자석)
         for (item in st.items) {
             if (abs(item.s - st.s) > 420.0) continue
             val ip = t.poseAt(item.s)
@@ -487,6 +487,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 ItemType.COIN -> Triple(1f, 0.78f, 0.15f)
                 ItemType.REPAIR -> Triple(0.3f, 1f, 0.5f)
                 ItemType.TURBO -> Triple(0.4f, 0.85f, 1f)
+                ItemType.ADAS -> Triple(0.35f, 0.92f, 1f)
+                ItemType.FSD -> Triple(0.62f, 0.55f, 1f)
+                ItemType.SNOW_TIRE -> Triple(0.82f, 0.95f, 1f)
+                ItemType.MAGNET -> Triple(1f, 0.42f, 0.55f)
             }
             glowBillboard(b, ix.toFloat(), 0.75f, iz.toFloat(), 0.62f, r, g, bl, 0.45f)
         }

@@ -52,11 +52,14 @@ import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.EventKind
 import com.highwaydash.app.game.Input
+import com.highwaydash.app.game.ItemShop
+import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.RaceStatus
 import com.highwaydash.app.game.ResultCalculator
 import com.highwaydash.app.game.TrafficLevel
+import com.highwaydash.app.game.TireType
 import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.game.formatTime
@@ -71,6 +74,7 @@ import com.highwaydash.app.ui.render.drawRearView
 import com.highwaydash.app.ui.theme.Hd
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 @Composable
@@ -83,11 +87,20 @@ fun RaceScreen(
     tuning: Tuning,
     paint: PaintSpec,
     runKey: Int,
+    /** v0.4.0: 차고에서 장착한 타이어. */
+    tire: TireType = TireType.ALL_SEASON,
+    /** v0.4.0: 정비소에서 사 둔 보조 아이템 재고(퀵 슬롯에 ×N 으로 보인다). */
+    stock: Map<ItemType, Int> = emptyMap(),
+    /** 아이템 1개 사용 요청(재고 −1 저장은 호출한 쪽이 한다). */
+    onUseItem: (ItemType) -> Unit = {},
     onFinish: (com.highwaydash.app.game.RaceResult) -> Unit,
     onExit: () -> Unit,
 ) {
     val sim = remember(runKey) {
-        RaceSim(course, car, weather, traffic, seed = System.nanoTime(), driver = driver, tuning = tuning)
+        RaceSim(
+            course, car, weather, traffic,
+            seed = System.nanoTime(), driver = driver, tuning = tuning, tire = tire,
+        )
     }
     val textMeasurer = rememberTextMeasurer()
     val context = LocalContext.current
@@ -341,6 +354,17 @@ fun RaceScreen(
                     color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
                 )
             }
+            // ---- v0.4.0 보조 기능 활성 배지(반자율·FSD·스노우타이어·자석)
+            // 날씨·차선 줄과 따로 한 줄을 써서 좌상단 속도·룸미러·미니맵과 겹치지 않는다.
+            val assists = activeAssistBadges(sim)
+            if (assists.isNotEmpty()) {
+                Spacer(Modifier.height(5.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for ((text, color) in assists) {
+                        InfoChip(text = text, color = color, filled = true)
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             ProgressBar(sim.progress, sim.remaining, course)
         }
@@ -400,6 +424,7 @@ fun RaceScreen(
                     EventKind.REPAIR -> Hd.Green
                     EventKind.TURBO -> Hd.Cyan
                     EventKind.LANE -> Hd.Amber
+                    EventKind.ASSIST -> Hd.Violet
                     EventKind.NONE -> Hd.Text
                 }
                 Text(
@@ -434,6 +459,56 @@ fun RaceScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
+            // ---- v0.4.0 보유 아이템 퀵 슬롯: 터치 한 번으로 즉시 발동, ×N 은 남은 개수
+            // 조향·제동·니트로 버튼 줄보다 위에 한 줄로 두어 어떤 버튼과도 겹치지 않는다.
+            val slots = ItemShop.items.filter { (stock[it] ?: 0) > 0 }
+            if (slots.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for (type in slots) {
+                        val n = stock[type] ?: 0
+                        val tint = Color(type.color)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0x99060A12))
+                                .border(1.2.dp, tint.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                                .pointerInput(type, n, paused, finished) {
+                                    detectTapGestures {
+                                        if (!paused && !finished && n > 0 &&
+                                            sim.activateItem(type)
+                                        ) {
+                                            onUseItem(type)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(type.icon, fontSize = 11.sp, maxLines = 1)
+                                    Text(
+                                        " ×$n",
+                                        color = tint,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text(
+                                    ItemShop.shortLabel(type),
+                                    color = Hd.Text,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             // 드라이버 포트레이트 + 패시브
             Row(
                 modifier = Modifier
@@ -809,5 +884,18 @@ private fun GhostButton2(text: String, onClick: () -> Unit) {
  * 계기·진행률 계산이 어떤 이유로든 유한하지 않은 값을 내면 0 으로 그린다.
  */
 private fun Double.safeFraction(): Float = if (isFinite()) toFloat().coerceIn(0f, 1f) else 0f
+
+/**
+ * v0.4.0: 상단 HUD 에 올릴 활성 보조 기능 배지. 아이콘·이름·남은 초를 돌려준다.
+ * (배지가 4개여도 한 줄에 들어가는 길이로만 만든다.)
+ */
+private fun activeAssistBadges(sim: RaceSim): List<Pair<String, androidx.compose.ui.graphics.Color>> {
+    val out = ArrayList<Pair<String, androidx.compose.ui.graphics.Color>>(4)
+    if (sim.adasTimer > 0.0) out.add("🛡 반자율 ${ceil(sim.adasTimer).toInt()}s" to Hd.Cyan)
+    if (sim.fsdTimer > 0.0) out.add("🤖 FSD ${ceil(sim.fsdTimer).toInt()}s" to Hd.Violet)
+    if (sim.snowTireTimer > 0.0) out.add("❄ 스노우 ${ceil(sim.snowTireTimer).toInt()}s" to Color(0xFF7DD3FC))
+    if (sim.magnetTimer > 0.0) out.add("🧲 자석 ${ceil(sim.magnetTimer).toInt()}s" to Color(0xFFFB7185))
+    return out
+}
 
 private fun Float.safeFraction(): Float = if (isFinite()) coerceIn(0f, 1f) else 0f

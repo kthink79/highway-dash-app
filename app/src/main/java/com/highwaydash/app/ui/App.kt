@@ -55,12 +55,15 @@ import com.highwaydash.app.game.DriverRoster
 import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.Garage
 import com.highwaydash.app.game.GarageState
+import com.highwaydash.app.game.ItemShop
+import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.PlateRules
 import com.highwaydash.app.game.ProfileFrame
 import com.highwaydash.app.game.RaceResult
 import com.highwaydash.app.game.ResultCalculator
 import com.highwaydash.app.game.Spoiler
+import com.highwaydash.app.game.TireType
 import com.highwaydash.app.game.TrafficLevel
 import com.highwaydash.app.game.TunePart
 import com.highwaydash.app.game.Tuning
@@ -72,9 +75,13 @@ import com.highwaydash.app.route.DifficultyGrade
 import com.highwaydash.app.route.Place
 import com.highwaydash.app.route.PresetPlaces
 import com.highwaydash.app.route.RouteRepository
+import com.highwaydash.app.route.SavedRoute
+import com.highwaydash.app.route.SavedRoutes
 import com.highwaydash.app.route.Track
 import com.highwaydash.app.ui.theme.Hd
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class Screen { HOME, PREP, RACE, RESULT, DRIVER, GARAGE }
@@ -86,6 +93,7 @@ fun HighwayDashApp() {
     val context = LocalContext.current
     val repo = remember { RouteRepository() }
     val store = remember { RecordStore(context) }
+    val savedRouteStore = remember { SavedRouteStore(context) }
     val scope = rememberCoroutineScope()
 
     var screen by remember { mutableStateOf(Screen.HOME) }
@@ -105,6 +113,10 @@ fun HighwayDashApp() {
     var runKey by remember { mutableStateOf(0) }
     var garage by remember { mutableStateOf(store.garage()) }
     var lastReward by remember { mutableStateOf(0) }
+    // v0.4.0: 사용자가 등록한 구간 목록(SharedPreferences 에 저장됨)
+    var savedRoutes by remember { mutableStateOf(savedRouteStore.all()) }
+    var savedFlash by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<SavedRoute?>(null) }
 
     val driver: DriverSpec = DriverRoster.byId(garage.driverId)
     val tuning: Tuning = garage.tuningFor(car.id)
@@ -152,6 +164,23 @@ fun HighwayDashApp() {
                     to = b
                     loadCourses()
                 },
+                savedRoutes = savedRoutes,
+                canSaveCurrent = SavedRoutes.canSave(from, to),
+                savedMessage = savedFlash,
+                onSaveCurrent = {
+                    savedRoutes = savedRouteStore.save(
+                        from, to,
+                        courseSet?.courses?.firstOrNull()?.length ?: 0.0,
+                    )
+                    savedFlash = "내 구간에 저장했습니다"
+                },
+                onOpenSaved = { r ->
+                    from = r.from
+                    to = r.to
+                    courseSet = null
+                    loadCourses()
+                },
+                onDeleteSaved = { r -> deleteTarget = r },
                 onFind = { loadCourses() },
                 onSelectCourse = { selectedId = it.id },
                 onStart = { if (selectedTrack != null) screen = Screen.PREP },
@@ -174,6 +203,7 @@ fun HighwayDashApp() {
                         tuning = tuning,
                         paint = paint,
                         coins = garage.coins,
+                        tire = garage.tireFor(car.id),
                         onCar = {
                             car = it
                             store.saveLastCar(it.id)
@@ -205,6 +235,14 @@ fun HighwayDashApp() {
                         tuning = tuning,
                         paint = paint,
                         runKey = runKey,
+                        tire = garage.tireFor(car.id),
+                        stock = garage.ownedItems,
+                        onUseItem = { type ->
+                            garage.useItem(type)?.let {
+                                garage = it
+                                store.saveGarage(it)
+                            }
+                        },
                         onFinish = { r ->
                             result = r
                             newRecord = store.save(r)
@@ -295,6 +333,30 @@ fun HighwayDashApp() {
                 onDismiss = { showRecords = false },
             )
         }
+
+        // v0.4.0: 저장 구간 삭제 확인 — 한 번 더 물어보고 지운다.
+        deleteTarget?.let { target ->
+            ConfirmDialog(
+                title = "저장 구간 삭제",
+                message = "${target.label} 구간을 내 저장 목록에서 지웁니다.\n주행 기록과 코인은 그대로 남습니다.",
+                confirmLabel = "삭제",
+                confirmColor = Hd.Red,
+                onConfirm = {
+                    savedRoutes = savedRouteStore.remove(target.id)
+                    savedFlash = "저장 구간을 지웠습니다"
+                    deleteTarget = null
+                },
+                onDismiss = { deleteTarget = null },
+            )
+        }
+
+        // 저장/삭제 알림은 2초 뒤 스스로 사라진다.
+        LaunchedEffect(savedFlash) {
+            if (savedFlash != null) {
+                delay(2000)
+                savedFlash = null
+            }
+        }
     }
 }
 
@@ -378,6 +440,12 @@ private fun HomeScreen(
     onPickTo: () -> Unit,
     onSwap: () -> Unit,
     onQuickRoute: (Place, Place) -> Unit,
+    savedRoutes: List<SavedRoute>,
+    canSaveCurrent: Boolean,
+    savedMessage: String?,
+    onSaveCurrent: () -> Unit,
+    onOpenSaved: (SavedRoute) -> Unit,
+    onDeleteSaved: (SavedRoute) -> Unit,
     onFind: () -> Unit,
     onSelectCourse: (Track) -> Unit,
     onStart: () -> Unit,
@@ -403,7 +471,7 @@ private fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
                     Text(
-                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.3.0",
+                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.4.0",
                         fontSize = 12.sp,
                         color = Hd.Muted,
                     )
@@ -456,6 +524,94 @@ private fun HomeScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+        }
+
+        // ---- v0.4.0 내 저장 구간: 사용자가 등록한 출발·도착을 다시 불러오거나 지운다.
+        item {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "내 저장 구간",
+                        color = Hd.Muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (canSaveCurrent) Hd.Green.copy(alpha = 0.18f) else Hd.Surface2)
+                            .border(
+                                1.dp,
+                                if (canSaveCurrent) Hd.Green else Hd.Stroke,
+                                RoundedCornerShape(50),
+                            )
+                            .clickable { if (canSaveCurrent) onSaveCurrent() }
+                            .padding(horizontal = 13.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            "＋ 현재 구간 저장",
+                            color = if (canSaveCurrent) Hd.Green else Hd.Muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (savedRoutes.isEmpty()) {
+                    Text(
+                        "아직 저장한 구간이 없습니다 · 위에서 출발·도착을 고른 뒤 ‘현재 구간 저장’을 누르면 여기에 쌓입니다.",
+                        color = Hd.Muted,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(savedRoutes) { r ->
+                            val selected = r.fromName == from.name && r.toName == to.name &&
+                                approxSame(r.fromLat, from.lat) && approxSame(r.toLat, to.lat)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) Hd.Green.copy(alpha = 0.16f) else Hd.Surface2)
+                                    .border(
+                                        1.dp,
+                                        if (selected) Hd.Green else Hd.Stroke,
+                                        RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable { onOpenSaved(r) }
+                                    .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column {
+                                    Text(
+                                        r.label,
+                                        color = if (selected) Hd.Green else Hd.Text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (r.distanceLabel.isNotBlank()) {
+                                        Text(r.distanceLabel, color = Hd.Muted, fontSize = 9.sp)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onDeleteSaved(r) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("✕", color = Hd.Muted, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (savedMessage != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(savedMessage, color = Hd.Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -661,6 +817,7 @@ private fun PrepScreen(
     tuning: Tuning,
     paint: PaintSpec,
     coins: Int,
+    tire: TireType,
     onCar: (CarSpec) -> Unit,
     onWeather: (WeatherType) -> Unit,
     onTraffic: (TrafficLevel) -> Unit,
@@ -744,7 +901,7 @@ private fun PrepScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(car.name, color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Black)
                 Text(
-                    "튜닝 ${(tuning.rating * 100).roundToInt()}% · ${paint.decal.label}",
+                    "튜닝 ${(tuning.rating * 100).roundToInt()}% · ${tire.label}",
                     color = Hd.Cyan,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -1276,7 +1433,7 @@ private fun GarageScreen(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text("내 차고", fontSize = 22.sp, fontWeight = FontWeight.Black, color = Hd.Text)
-                Text("성능 튜닝 · 외관 꾸미기", color = Hd.Muted, fontSize = 12.sp)
+                Text("성능 튜닝 · 타이어 · 정비소 · 외관 꾸미기", color = Hd.Muted, fontSize = 12.sp)
             }
             Text("🪙 ${garage.coins}", color = Hd.Amber, fontSize = 15.sp, fontWeight = FontWeight.Black)
         }
@@ -1357,6 +1514,123 @@ private fun GarageScreen(
             if (paint.hasGlow) {
                 Spacer(Modifier.height(6.dp))
                 Text("네온 언더글로우 · ${CarPalette.glowName(paint.glowIndex)}", color = paint.glowColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Text("타이어", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        val equippedTire = garage.tireFor(selectedCar.id)
+        for (t in TireType.entries) {
+            val owned = garage.hasTire(t)
+            val on = equippedTire == t
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (on) Hd.Surface2 else Hd.Surface)
+                    .border(if (on) 1.5.dp else 1.dp, if (on) Hd.Cyan else Hd.Stroke, RoundedCornerShape(16.dp))
+                    .clickable {
+                        if (!on) garage.buyTire(selectedCar.id, t)?.let { onChange(it) }
+                    }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            t.label,
+                            color = if (on) Hd.Text else Hd.Muted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (on) {
+                            Spacer(Modifier.width(6.dp))
+                            InfoChip("장착", Hd.Cyan)
+                        }
+                    }
+                    Text(t.desc, color = Hd.Muted, fontSize = 10.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                when {
+                    !owned -> {
+                        val affordable = garage.coins >= t.price
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (affordable) Hd.Amber else Hd.Surface2)
+                                .clickable {
+                                    if (affordable) garage.buyTire(selectedCar.id, t)?.let { onChange(it) }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                "${t.price} CR",
+                                color = if (affordable) Color(0xFF1A1206) else Hd.Muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                    }
+                    on -> InfoChip("장착 중", Hd.Green)
+                    else -> InfoChip("장착", Hd.Muted)
+                }
+            }
+        }
+
+        // ---- v0.4.0 정비소: 주행 보조 아이템 1개씩 구매 → 주행 중 퀵 슬롯으로 사용
+        Text("정비소 · 주행 보조 아이템", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "코인으로 1개씩 삽니다 · 주행 화면 하단 퀵 슬롯을 누르면 바로 발동",
+            color = Hd.Muted,
+            fontSize = 10.sp,
+        )
+        for (type in ItemShop.items) {
+            val have = garage.countOf(type)
+            val price = ItemShop.price(type)
+            val affordable = garage.coins >= price
+            val tint = Color(type.color)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Hd.Surface)
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(tint.copy(alpha = 0.18f))
+                        .border(1.dp, tint.copy(alpha = 0.8f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(type.icon, fontSize = 16.sp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${type.label}  ×$have",
+                        color = Hd.Text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(ItemShop.effectText(type), color = Hd.Muted, fontSize = 10.sp)
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (affordable) Hd.Amber else Hd.Surface2)
+                        .clickable { if (affordable) garage.buyItem(type)?.let { onChange(it) } }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        "+1  $price CR",
+                        color = if (affordable) Color(0xFF1A1206) else Hd.Muted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
             }
         }
 
@@ -1514,7 +1788,7 @@ private fun GarageScreen(
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "튜닝·외관은 즉시 저장되어 다음 주행의 3D 차량과 룸미러에 반영됩니다.",
+            "튜닝·외관·타이어·아이템은 즉시 저장되어 다음 주행의 3D 차량과 룸미러에 반영됩니다.",
             color = Hd.Muted,
             fontSize = 10.sp,
             textAlign = TextAlign.Center,
@@ -1559,5 +1833,47 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 9.dp, vertical = 7.dp)
     ) {
         Text(label, color = if (selected) Hd.Cyan else Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 두 좌표가 저장 식별자 기준(약 1m)으로 같은지. */
+private fun approxSame(a: Double, b: Double): Boolean = abs(a - b) < 1e-5
+
+/** v0.4.0: 되돌리기 어려운 동작(저장 구간 삭제)을 한 번 더 확인하는 창. */
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    confirmColor: Color,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xCC050A12))
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(28.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Hd.Surface)
+                .border(1.dp, Hd.Stroke, RoundedCornerShape(22.dp))
+                .clickable { }
+                .padding(18.dp),
+        ) {
+            Text(title, color = Hd.Text, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            Spacer(Modifier.height(8.dp))
+            Text(message, color = Hd.Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GhostButton(text = "취소", onClick = onDismiss, modifier = Modifier.weight(1f))
+                GhostButton(text = confirmLabel, onClick = onConfirm, modifier = Modifier.weight(1f), color = confirmColor)
+            }
+        }
     }
 }

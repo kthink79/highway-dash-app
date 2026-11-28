@@ -192,9 +192,21 @@ data class GarageState(
     val frames: Map<String, String> = emptyMap(),
     val titles: Map<String, String> = emptyMap(),
     val visors: Map<String, Int> = emptyMap(),
+    /** v0.4.0: 차량별 장착 타이어. */
+    val tires: Map<String, TireType> = emptyMap(),
+    /** v0.4.0: 한 번이라도 산 타이어(다시 장착할 때는 무료). */
+    val ownedTires: Set<TireType> = emptySet(),
+    /** v0.4.0: 정비소에서 사 둔 주행 보조 아이템 재고. */
+    val stock: Map<ItemType, Int> = emptyMap(),
 ) {
     fun tuningFor(carId: String): Tuning = tuning[carId] ?: Tuning.STOCK
     fun paintFor(carId: String): PaintSpec = (paint[carId] ?: PaintSpec.DEFAULT).normalized()
+    fun tireFor(carId: String): TireType = tires[carId] ?: TireType.ALL_SEASON
+    fun hasTire(tire: TireType): Boolean = tire.free || ownedTires.contains(tire)
+    fun countOf(type: ItemType): Int = (stock[type] ?: 0).coerceAtLeast(0)
+    /** 재고가 있는 아이템만(퀵 슬롯 표시용). */
+    val ownedItems: Map<ItemType, Int>
+        get() = stock.filterValues { it > 0 }
     fun frameFor(driverId: String): ProfileFrame =
         DriverRoster.frameById(frames[driverId])
     fun titleFor(driverId: String): String = titles[driverId] ?: "새내기"
@@ -227,6 +239,38 @@ data class GarageState(
     fun withVisor(driverId: String, index: Int): GarageState =
         copy(visors = visors + (driverId to index.coerceIn(0, visorColors.size - 1)))
 
+    /**
+     * v0.4.0 타이어 구매 + 장착. 아직 없는 타이어만 코인을 받는다.
+     * 코인이 모자라면 null.
+     */
+    fun buyTire(carId: String, tire: TireType): GarageState? {
+        val owned = hasTire(tire)
+        if (!owned && coins < tire.price) return null
+        return copy(
+            coins = if (owned) coins else coins - tire.price,
+            tires = tires + (carId to tire),
+            ownedTires = ownedTires + tire,
+        )
+    }
+
+    /** v0.4.0 정비소에서 주행 보조 아이템 1개 구매. 코인이 모자라거나 안 파는 물건이면 null. */
+    fun buyItem(type: ItemType): GarageState? {
+        if (!ItemShop.isBuyable(type)) return null
+        val price = ItemShop.price(type)
+        if (coins < price) return null
+        return copy(
+            coins = coins - price,
+            stock = stock + (type to countOf(type) + 1),
+        )
+    }
+
+    /** v0.4.0 주행 중 아이템 1개 사용(재고 −1). 재고가 없으면 null. */
+    fun useItem(type: ItemType): GarageState? {
+        val have = countOf(type)
+        if (have <= 0) return null
+        return copy(stock = (stock + (type to have - 1)).filterValues { it > 0 })
+    }
+
     fun award(amount: Int): GarageState {
         val gain = amount.coerceAtLeast(0)
         return copy(coins = coins + gain, totalEarned = totalEarned + gain, runs = runs + 1)
@@ -253,7 +297,7 @@ object GarageCodec {
 
     fun encode(state: GarageState): String {
         val lines = ArrayList<String>()
-        lines.add("v|1")
+        lines.add("v|2")
         lines.add("coins|${state.coins}")
         lines.add("earned|${state.totalEarned}")
         lines.add("runs|${state.runs}")
@@ -272,6 +316,11 @@ object GarageCodec {
         for ((id, v) in state.frames) lines.add("frame|$id|$v")
         for ((id, v) in state.titles) lines.add("title|$id|${v.replace('|', ' ')}")
         for ((id, v) in state.visors) lines.add("visor|$id|$v")
+        for ((carId, t) in state.tires) lines.add("tire|$carId|${t.name}")
+        if (state.ownedTires.isNotEmpty()) {
+            lines.add("tireown|${state.ownedTires.joinToString(",") { it.name }}")
+        }
+        for ((type, n) in state.stock) lines.add("stock|${type.name}|$n")
         return lines.joinToString("\n")
     }
 
@@ -286,6 +335,9 @@ object GarageCodec {
         val frames = HashMap<String, String>()
         val titles = HashMap<String, String>()
         val visors = HashMap<String, Int>()
+        val tires = HashMap<String, TireType>()
+        val ownedTires = HashSet<TireType>()
+        val stock = HashMap<ItemType, Int>()
         for (line in raw.split('\n')) {
             val p = line.split('|')
             if (p.isEmpty()) continue
@@ -328,6 +380,20 @@ object GarageCodec {
                     val id = p.getOrNull(1) ?: continue
                     visors[id] = p.getOrNull(2)?.toIntOrNull() ?: 0
                 }
+                "tire" -> {
+                    val carId = p.getOrNull(1) ?: continue
+                    tires[carId] = TireType.byName(p.getOrNull(2))
+                }
+                "tireown" -> {
+                    p.getOrNull(1)?.split(',')?.forEach { name ->
+                        TireType.entries.firstOrNull { it.name == name }?.let { ownedTires.add(it) }
+                    }
+                }
+                "stock" -> {
+                    val type = ItemType.entries.firstOrNull { it.name == p.getOrNull(1) } ?: continue
+                    val n = p.getOrNull(2)?.toIntOrNull() ?: 0
+                    if (n > 0) stock[type] = n
+                }
             }
         }
         return GarageState(
@@ -340,6 +406,9 @@ object GarageCodec {
             frames = frames,
             titles = titles,
             visors = visors,
+            tires = tires,
+            ownedTires = ownedTires,
+            stock = stock,
         )
     }
 }

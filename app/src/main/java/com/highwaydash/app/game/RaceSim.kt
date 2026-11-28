@@ -20,7 +20,7 @@ data class Input(
 
 enum class RaceStatus { RUNNING, TOWING, FINISHED }
 
-enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW, LANE }
+enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW, LANE, ASSIST }
 
 enum class TrafficKind(
     val label: String,
@@ -54,7 +54,17 @@ class TrafficVehicle(
     var prevS: Double = s
 }
 
-enum class ItemType(val label: String) { COIN("코인"), REPAIR("수리"), TURBO("터보") }
+enum class ItemType(val label: String, val icon: String, val color: Long) {
+    COIN("코인", "🪙", 0xFFFFC233),
+    REPAIR("수리", "🔧", 0xFF22C55E),
+    TURBO("터보", "⚡", 0xFF38BDF8),
+
+    // ---- v0.4.0 주행 보조 아이템(도로 픽업 + 정비소 구매 + 퀵 슬롯)
+    ADAS("반자율", "🛡", 0xFF22D3EE),
+    FSD("자율주행", "🤖", 0xFFA78BFA),
+    SNOW_TIRE("스노우타이어", "❄", 0xFFE0F2FE),
+    MAGNET("자석", "🧲", 0xFFFB7185),
+}
 
 class RoadItem(
     val id: Int,
@@ -81,12 +91,34 @@ class RaceSim(
     val driver: DriverSpec = DriverRoster.NONE,
     /** v0.3.0: 차량 성능 튜닝. */
     tuning: Tuning = Tuning.STOCK,
+    /** v0.4.0: 차고에서 장착한 타이어. 그립·조향·가속에 반영된다. */
+    val tire: TireType = TireType.ALL_SEASON,
 ) {
     companion object {
         /** 곡선에서 버틸 수 있는 횡가속(아케이드 값). v = sqrt(GRIP*R). */
         const val LAT_GRIP = 22.0
         const val STEER_BASE = 6.8
         const val DENSITY_BASE = 14
+
+        // ---- v0.4.0 보조 주행(반자율·FSD) 상수
+        /** 반자율이 충돌 위험 시 쓰는 비상 제동 감속도(m/s²). 아케이드 값이라 일반 제동보다 세다. */
+        const val ADAS_BRAKE = 26.0
+        /** 반자율이 유지하려는 최소 범퍼 간격(m). */
+        const val ADAS_MIN_GAP = 4.0
+        /** 반자율이 "같은 차선"으로 보는 횡 오차(m). */
+        const val ADAS_LANE_TOL = 1.9
+        /** 이보다 크게 핸들을 돌리면 FSD 가 물러나고 수동 조작이 우선한다. */
+        const val FSD_MANUAL_STEER = 0.2
+        /** FSD 가 "막힌 차선"으로 판단하는 앞차 간격(m). */
+        const val FSD_LANE_BLOCK_M = 70.0
+        /** FSD 가 앞차와 유지하려는 간격(m). */
+        const val FSD_MIN_GAP = 12.0
+
+        // ---- v0.4.0 자석
+        const val MAGNET_RANGE_S = 18.0
+        const val MAGNET_RANGE_LAT = 6.0
+        const val MAGNET_PULL_S = 26.0
+        const val MAGNET_PULL_LAT = 26.0
     }
 
     private val rnd = Random(seed)
@@ -99,9 +131,25 @@ class RaceSim(
     /** 레나 패시브를 반영한 최대 내구도(기본 100, +30%면 130). */
     val maxHp: Double = 100.0 * driver.durabilityMul
 
-    /** 드라이버 패시브까지 반영한 현재 노면 접지력. 테스트·HUD 검증용. */
+    /** v0.4.0: 지금 스노우 타이어가 작동 중인지(차고 장착 또는 픽업 지속시간). */
+    val snowTireActive: Boolean
+        get() = snowTireTimer > 0.0 || tire == TireType.SNOW
+
+    /**
+     * 드라이버 패시브·타이어까지 반영한 현재 노면 접지력. 테스트·HUD 검증용.
+     * 스노우 타이어는 눈·비·강풍의 노면 패널티를 없앤다.
+     */
     val effectiveGrip: Double
-        get() = weather.grip * car.handling * car.grip * (1.0 + driver.gripBonusFor(weather))
+        get() {
+            val surface = if (snowTireActive) {
+                TireMath.pickupGrip(weather)
+            } else {
+                TireMath.weatherGrip(tire, weather)
+            }
+            return surface * car.handling * car.grip *
+                (1.0 + driver.gripBonusFor(weather)) *
+                TireMath.handlingMul(tire, weather)
+        }
 
     var status: RaceStatus = RaceStatus.RUNNING
         private set
@@ -159,6 +207,31 @@ class RaceSim(
         private set
     var windNow = 0.0
         private set
+
+    // ---- v0.4.0 주행 보조 아이템 지속시간(초)
+    var adasTimer = 0.0
+        private set
+    var fsdTimer = 0.0
+        private set
+    var snowTireTimer = 0.0
+        private set
+    var magnetTimer = 0.0
+        private set
+
+    /** FSD 가 넣은 자동 조향 입력(-1~+1). 0 이면 자동 조향 중이 아니다. */
+    var assistSteer = 0.0
+        private set
+
+    /** FSD 가 고른 목표 차선(laneF). 자율주행이 아니면 NaN. */
+    var fsdLaneTarget = Double.NaN
+        private set
+
+    val adasActive: Boolean get() = adasTimer > 0.0
+    val fsdActive: Boolean get() = fsdTimer > 0.0
+    val magnetActive: Boolean get() = magnetTimer > 0.0
+
+    private var adasWarnCooldown = 0.0
+    private var fsdLaneCooldown = 0.0
 
     private var comboTimeout = 0.0
     private var wallCooldown = 0.0
@@ -223,7 +296,20 @@ class RaceSim(
         elapsed += dt
         invuln = max(0.0, invuln - dt)
         wallCooldown = max(0.0, wallCooldown - dt)
+        adasWarnCooldown = max(0.0, adasWarnCooldown - dt)
+        adasTimer = max(0.0, adasTimer - dt)
+        fsdTimer = max(0.0, fsdTimer - dt)
+        snowTireTimer = max(0.0, snowTireTimer - dt)
+        magnetTimer = max(0.0, magnetTimer - dt)
+        if (fsdTimer <= 0.0) {
+            fsdLaneTarget = Double.NaN
+            fsdLaneCooldown = 0.0
+        }
         val grip = effectiveGrip
+
+        // ---- v0.4.0 자율주행(FSD): 수동 핸들이 아니면 목표 차선을 다시 고른다.
+        val fsdAuto = fsdTimer > 0.0 && abs(input.steer) <= FSD_MANUAL_STEER
+        if (fsdAuto) updateFsdPlan(dt)
 
         // ---- 종방향 (자동 가속 + 브레이크/니트로)
         var vMax = car.topSpeedMps
@@ -232,12 +318,32 @@ class RaceSim(
             nitro = max(0.0, nitro - dt * 0.34 * car.nitroDrain)
             vMax *= 1.0 + 0.12 * car.nitroBoost
         }
+        // v0.4.0 보조 주행: 반자율(안전거리)·자율주행(곡선 권장속도·목표 차선 앞차)이
+        // 이번 프레임의 속도 상한을 낮춘다. 상한에 닿으면 더 밟지 않고, 넘으면 비상 제동한다.
+        var assistCap = vMax
+        if (adasTimer > 0.0) assistCap = min(assistCap, adasSpeedLimit(grip))
+        if (fsdAuto) {
+            assistCap = min(assistCap, min(recommendedSpeedForAhead(200.0), fsdSpeedLimit(grip)))
+        }
         val tractionFactor = 0.72 + 0.28 * grip
-        var accel = car.accel * tractionFactor * (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
+        var accel = car.accel * TireMath.accelMul(tire, weather) * tractionFactor *
+            (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
         if (nitroActive) accel += 7.8 * car.nitroBoost
         if (input.brake > 0.0) accel -= 11.5 * grip * input.brake
         accel -= 0.22
+        // 보조 상한에 닿아 있으면 가속하지 않는다(밟아서 다시 넘지 않게).
+        if (speed >= assistCap && accel > 0.0) accel = 0.0
         speed = (speed + accel * dt).coerceIn(0.0, vMax)
+
+        // ---- v0.4.0 반자율·자율주행: 상한을 넘으면 비상 제동으로 끌어내린다
+        // (감속도 ADAS_BRAKE 로 v² = 2as 를 만족하므로 앞차와 부딫히지 않는다)
+        if (speed > assistCap) {
+            speed = max(assistCap, speed - ADAS_BRAKE * grip * dt)
+            if (adasTimer > 0.0 && adasWarnCooldown <= 0.0) {
+                adasWarnCooldown = 3.0
+                event(EventKind.ASSIST, "🛡 반자율 · 안전거리 유지")
+            }
+        }
 
         // ---- 곡선 원심력
         val pose = track.poseAt(s)
@@ -260,7 +366,9 @@ class RaceSim(
         // ---- 조향
         val steerCap = STEER_BASE * car.handling * grip *
             (0.45 + 0.55 * (speed / 45.0).coerceIn(0.0, 1.0))
-        val target = input.steer.coerceIn(-1.0, 1.0) * steerCap
+        val steerCmd = if (fsdAuto) fsdSteerInput(steerCap) else input.steer.coerceIn(-1.0, 1.0)
+        assistSteer = if (fsdAuto) steerCmd else 0.0
+        val target = steerCmd * steerCap
         lateralVel += (target - lateralVel) * min(1.0, dt * 10.0 * grip)
         lateral += lateralVel * dt
         // 측풍은 조향과 별개로 차체를 직접 옆으로 민다(카운터 스티어 필요).
@@ -289,7 +397,7 @@ class RaceSim(
 
         // ---- 교통/아이템
         updateTraffic(dt, oldS)
-        updateItems()
+        updateItems(dt)
         checkInteractions(oldS)
 
         topSpeed = max(topSpeed, speed)
@@ -511,15 +619,21 @@ class RaceSim(
 
     // ------------------------------------------------------------------ 아이템
 
-    private fun updateItems() {
+    private fun updateItems(dt: Double) {
         while (itemCursor < s + 900.0) {
             val lane = rnd.nextInt(track.laneCountAt(itemCursor).coerceAtLeast(1))
             val lat = lateralOfLane(lane.toDouble(), itemCursor)
             val roll = rnd.nextInt(100)
+            // 눈·비·강풍에서는 그립을 되살려 주는 스노우 타이어가 조금 더 자주 나온다.
+            val snowBand = if (weather == WeatherType.CLEAR) 41 else 45
             when {
                 roll < 8 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.REPAIR))
-                roll < 20 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.TURBO))
-                roll < 75 -> {
+                roll < 16 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.TURBO))
+                roll < 24 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.ADAS))
+                roll < 30 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.FSD))
+                roll < 37 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.MAGNET))
+                roll < snowBand -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.SNOW_TIRE))
+                roll < 85 -> {
                     repeat(3) { i ->
                         items.add(RoadItem(nextId++, itemCursor + i * 9.0, lat, ItemType.COIN))
                     }
@@ -528,30 +642,175 @@ class RaceSim(
             itemCursor += 140.0 + rnd.nextDouble() * 120.0
         }
         items.removeAll { it.s < s - 60.0 }
+        if (magnetTimer > 0.0) pullItems(dt)
         val it2 = items.iterator()
         while (it2.hasNext()) {
             val item = it2.next()
             if (abs(item.s - s) < 4.5 && abs(item.lateral - lateral) < 2.0) {
-                when (item.type) {
-                    ItemType.COIN -> {
-                        coinItems++
-                        nitro = min(1.0, nitro + 0.06 * driver.nitroMul)
-                        event(EventKind.COIN, "코인 +1")
-                    }
-                    ItemType.REPAIR -> {
-                        // 레나 패시브: 수리 효율 +30%, 최대 내구도 +30%.
-                        val heal = 25.0 * driver.durabilityMul
-                        hp = min(maxHp, hp + heal)
-                        event(EventKind.REPAIR, "수리 +${heal.roundToInt()}")
-                    }
-                    ItemType.TURBO -> {
-                        nitro = min(1.0, nitro + 0.4)
-                        event(EventKind.TURBO, "터보 게이지 +40%")
-                    }
-                }
+                applyItemEffect(item.type)
                 it2.remove()
             }
         }
+    }
+
+    /**
+     * v0.4.0: 자석 — 반경(종방향 ±[MAGNET_RANGE_S]m, 횡방향 ±[MAGNET_RANGE_LAT]m) 안의
+     * 도로 아이템을 내 차 쪽으로 끌어당긴다.
+     */
+    private fun pullItems(dt: Double) {
+        val stepS = MAGNET_PULL_S * dt
+        val stepLat = MAGNET_PULL_LAT * dt
+        for (item in items) {
+            val ds = item.s - s
+            if (abs(ds) > MAGNET_RANGE_S) continue
+            val dl = item.lateral - lateral
+            if (abs(dl) > MAGNET_RANGE_LAT) continue
+            if (abs(ds) > 1e-6) item.s -= sign(ds) * min(abs(ds), stepS)
+            if (abs(dl) > 1e-6) item.lateral -= sign(dl) * min(abs(dl), stepLat)
+        }
+    }
+
+    /**
+     * v0.4.0: 보유(정비소 구매) 아이템을 주행 중 즉시 사용한다. 도로에서 먹은 것과 같은 효과다.
+     * 주행 중(RUNNING)이 아니면 쓰지 않고 false 를 돌려준다.
+     */
+    fun activateItem(type: ItemType): Boolean {
+        if (status != RaceStatus.RUNNING) return false
+        applyItemEffect(type)
+        return true
+    }
+
+    /** 도로 픽업·퀵 슬롯 사용 공통 효과. */
+    private fun applyItemEffect(type: ItemType) {
+        when (type) {
+            ItemType.COIN -> {
+                coinItems++
+                nitro = min(1.0, nitro + 0.06 * driver.nitroMul)
+                event(EventKind.COIN, "코인 +1")
+            }
+            ItemType.REPAIR -> {
+                // 레나 패시브: 수리 효율 +30%, 최대 내구도 +30%.
+                val heal = 25.0 * driver.durabilityMul
+                hp = min(maxHp, hp + heal)
+                event(EventKind.REPAIR, "수리 +${heal.roundToInt()}")
+            }
+            ItemType.TURBO -> {
+                nitro = min(1.0, nitro + 0.4)
+                event(EventKind.TURBO, "터보 게이지 +40%")
+            }
+            ItemType.ADAS -> {
+                adasTimer = max(adasTimer, ItemShop.effectSeconds(type))
+                event(EventKind.ASSIST, "🛡 반자율 보조 ${ItemShop.effectSeconds(type).roundToInt()}초")
+            }
+            ItemType.FSD -> {
+                fsdTimer = max(fsdTimer, ItemShop.effectSeconds(type))
+                fsdLaneTarget = Double.NaN
+                fsdLaneCooldown = 0.0
+                event(EventKind.ASSIST, "🤖 자율주행 ${ItemShop.effectSeconds(type).roundToInt()}초")
+            }
+            ItemType.SNOW_TIRE -> {
+                snowTireTimer = max(snowTireTimer, ItemShop.effectSeconds(type))
+                event(EventKind.ASSIST, "❄ 스노우 타이어 ${ItemShop.effectSeconds(type).roundToInt()}초")
+            }
+            ItemType.MAGNET -> {
+                magnetTimer = max(magnetTimer, ItemShop.effectSeconds(type))
+                event(EventKind.ASSIST, "🧲 자석 ${ItemShop.effectSeconds(type).roundToInt()}초")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 보조 주행
+
+    /** 앞차의 여유 거리(범퍼 사이)와 속도. */
+    private class Ahead(val gap: Double, val speed: Double)
+
+    /** 내 차와 같은 차선(횡 오차 [laneTol]m 이내)에서 가장 가까운 앞차. */
+    private fun nearestAhead(laneTol: Double, maxGap: Double): Ahead? {
+        var best: Ahead? = null
+        for (t in traffic) {
+            if (abs(lateralOfLane(t.laneF) - lateral) > laneTol) continue
+            val gap = t.s - s - (car.lengthM + t.kind.lengthM) / 2.0
+            if (gap < -1.0 || gap > maxGap) continue
+            if (best == null || gap < best.gap) best = Ahead(gap, t.speed)
+        }
+        return best
+    }
+
+    /**
+     * 반자율이 유지해야 하는 속도 상한. 충돌 없이 세울 수 있는 거리(v² = 2as)로 계산해
+     * 앞차 속도 + 남은 여유거리에서 낼 수 있는 속도를 넘지 않게 한다.
+     */
+    private fun adasSpeedLimit(grip: Double): Double {
+        val ahead = nearestAhead(ADAS_LANE_TOL, 120.0) ?: return car.topSpeedMps
+        val free = (ahead.gap - ADAS_MIN_GAP).coerceAtLeast(0.0)
+        return min(car.topSpeedMps, ahead.speed + sqrt(2.0 * ADAS_BRAKE * grip * free))
+    }
+
+    /** [lane] 차선에서 앞이 트여 있는 거리(m). 옆에 붙은 차가 있으면 0. */
+    private fun laneClearance(lane: Int): Double {
+        val latC = track.laneCenterAt(lane.toDouble(), s)
+        var clear = 220.0
+        for (t in traffic) {
+            if (abs(track.laneCenterAt(t.laneF, t.s) - latC) > 1.8) continue
+            val gap = t.s - s - (car.lengthM + t.kind.lengthM) / 2.0
+            // 바로 옆·뒤에 붙어 있으면 그 차선으로 지금 들어갈 수 없다.
+            if (gap in -14.0..12.0) return 0.0
+            if (gap <= -1.0) continue
+            if (t.speed < speed - 1.5) clear = min(clear, gap)
+        }
+        return clear
+    }
+
+    private fun laneBlocked(lane: Int): Boolean = laneClearance(lane) < FSD_LANE_BLOCK_M
+
+    /** FSD 차선 선택. 막힌 차선이면 가장 멀리 트인 옆 차선으로 옮긴다(0.5초마다 갱신). */
+    private fun updateFsdPlan(dt: Double) {
+        fsdLaneCooldown = max(0.0, fsdLaneCooldown - dt)
+        val lanes = track.laneCountAt(s).coerceAtLeast(1)
+        val planned = if (fsdLaneTarget.isNaN()) null else fsdLaneTarget.roundToInt().coerceIn(0, lanes - 1)
+        if (fsdLaneCooldown > 0.0 && planned != null) return
+        // 계획한 차선이 아직 트여 있으면 그대로 유지한다.
+        // (차선 변경 중에 현재 횡위치로 차선을 다시 계산하면 두 차선 사이를 왔다갔다 하게 된다)
+        if (planned != null && !laneBlocked(planned)) {
+            fsdLaneTarget = planned.toDouble()
+            fsdLaneCooldown = 0.5
+            return
+        }
+        val half = track.halfWidthAt(s)
+        val cur = ((lateral + half) / track.laneWidthM - 0.5).roundToInt().coerceIn(0, lanes - 1)
+        val target = if (!laneBlocked(cur)) {
+            cur
+        } else {
+            val free = listOf(cur - 1, cur + 1)
+                .filter { it in 0 until lanes }
+                .filter { !laneBlocked(it) }
+            free.maxByOrNull { laneClearance(it) } ?: cur
+        }
+        fsdLaneTarget = target.toDouble()
+        fsdLaneCooldown = 0.5
+    }
+
+    /** 목표 차선 중심에서 현재 횡위치까지의 오차를 조향 입력으로 바꾼다. */
+    private fun fsdSteerInput(steerCap: Double): Double {
+        val desired = if (fsdLaneTarget.isNaN()) lateral else track.laneCenterAt(fsdLaneTarget, s)
+        val err = desired - lateral
+        val wantVel = (err * 1.1).coerceIn(-5.5, 5.5)
+        return (wantVel / steerCap.coerceAtLeast(1e-6)).coerceIn(-1.0, 1.0)
+    }
+
+    /** FSD 목표 차선의 앞차와 곡선 권장 속도에 맞춘 속도 상한. */
+    private fun fsdSpeedLimit(grip: Double): Double {
+        val lane = if (fsdLaneTarget.isNaN()) return car.topSpeedMps else fsdLaneTarget
+        val latC = track.laneCenterAt(lane, s)
+        var limit = car.topSpeedMps
+        for (t in traffic) {
+            if (abs(track.laneCenterAt(t.laneF, t.s) - latC) > 1.8) continue
+            val gap = t.s - s - (car.lengthM + t.kind.lengthM) / 2.0
+            if (gap <= -1.0 || gap > 140.0) continue
+            val free = (gap - FSD_MIN_GAP).coerceAtLeast(0.0)
+            limit = min(limit, t.speed + sqrt(2.0 * 14.0 * grip * free))
+        }
+        return limit
     }
 
     private fun event(kind: EventKind, text: String) {

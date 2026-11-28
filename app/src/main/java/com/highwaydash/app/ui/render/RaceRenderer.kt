@@ -252,6 +252,55 @@ fun DrawScope.drawRaceScene(
                     }
                     drawPath(p, Color.White)
                 }
+                // ---- v0.4.0 주행 보조 아이템
+                ItemType.ADAS -> {
+                    // 청록 방패 + 체크(자동 감속·안전거리)
+                    val c = Offset(cx, cy - r * 1.3f)
+                    val p = Path().apply {
+                        moveTo(c.x, c.y - r * 1.15f)
+                        lineTo(c.x + r * 0.95f, c.y - r * 0.7f)
+                        lineTo(c.x + r * 0.8f, c.y + r * 0.5f)
+                        lineTo(c.x, c.y + r * 1.15f)
+                        lineTo(c.x - r * 0.8f, c.y + r * 0.5f)
+                        lineTo(c.x - r * 0.95f, c.y - r * 0.7f)
+                        close()
+                    }
+                    drawPath(p, Color(0xFF22D3EE))
+                    drawLine(
+                        Color.White,
+                        Offset(c.x - r * 0.42f, c.y - r * 0.02f),
+                        Offset(c.x - r * 0.08f, c.y + r * 0.42f),
+                        strokeWidth = r * 0.24f,
+                    )
+                    drawLine(
+                        Color.White,
+                        Offset(c.x - r * 0.08f, c.y + r * 0.42f),
+                        Offset(c.x + r * 0.48f, c.y - r * 0.45f),
+                        strokeWidth = r * 0.24f,
+                    )
+                }
+                ItemType.FSD -> {
+                    // 보라 원 + 핸들(자율주행)
+                    val c = Offset(cx, cy - r * 1.3f)
+                    drawCircle(Color(0xFFA78BFA), r * 1.18f, c)
+                    drawCircle(Color(0xFF2E1065), r * 0.52f, c)
+                    drawRect(Color.White, Offset(c.x - r * 0.1f, c.y - r * 0.5f), Size(r * 0.2f, r * 0.5f))
+                    drawRect(Color.White, Offset(c.x - r * 0.5f, c.y - r * 0.08f), Size(r, r * 0.16f))
+                }
+                ItemType.SNOW_TIRE -> {
+                    // 얼음빛 타이어 링(스노우 타이어)
+                    val c = Offset(cx, cy - r * 1.3f)
+                    drawCircle(Color(0xFFE0F2FE), r * 1.18f, c)
+                    drawCircle(Color(0xFF0C4A6E), r * 0.56f, c)
+                    drawCircle(Color(0xFF7DD3FC), r * 0.56f, c, style = Stroke(width = r * 0.16f))
+                }
+                ItemType.MAGNET -> {
+                    // 분홍 자석(U 자) — 고리 + 양 끝 막대
+                    val c = Offset(cx, cy - r * 1.3f)
+                    drawCircle(Color(0xFFFB7185), r * 1.1f, c, style = Stroke(width = r * 0.55f))
+                    drawRect(Color(0xFFFB7185), Offset(c.x - r * 0.27f, c.y - r * 1.38f), Size(r * 0.54f, r * 0.72f))
+                    drawRect(Color(0xFFFB7185), Offset(c.x - r * 0.27f, c.y + r * 0.66f), Size(r * 0.54f, r * 0.72f))
+                }
             }
         }
 
