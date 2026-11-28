@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -265,20 +266,32 @@ fun RaceScreen(
             val compact = hudW < 350
             val mirrorW = if (compact) 112.dp else 138.dp
             val mirrorH = if (compact) 38.dp else 44.dp
-            val speedSp = if (compact) 30 else 36
+            val speedSp = if (compact) 26 else 30
+            val pipSize = if (compact) 32.dp else 38.dp
             Row(verticalAlignment = Alignment.Top) {
-                // ---- 왼쪽: 속도
+                // ---- 왼쪽: 탑승 드라이버 작은 화면 + 속도
+                // v0.3.6: 좌상단에 지금 탑승한 드라이버를 작은 화면(PiP)으로 보여 준다.
+                // 룸미러·미니맵·진행 바와 겹치지 않게 HUD 왼쪽 칸 안에만 들어가고,
+                // 좁은 화면(<350dp)에서는 카드·속도를 함께 줄여 세 칸이 넘치지 않게 한다.
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            "${sim.speedKmh.roundToInt()}",
-                            color = Hd.Text,
-                            fontSize = speedSp.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("km/h", color = Hd.Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 7.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DriverPipCard(driver, pipSize)
+                        Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+                        Column {
+                            Text(
+                                "${sim.speedKmh.roundToInt()}",
+                                color = Hd.Text,
+                                fontSize = speedSp.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                            )
+                            Text(
+                                "km/h",
+                                color = Hd.Muted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
                     }
                 }
                 // ---- 가운데: 후방 룸미러
@@ -551,6 +564,90 @@ fun RaceScreen(
                     Spacer(Modifier.height(6.dp))
                     Text("결과 정리 중…", color = Hd.Muted, fontSize = 13.sp)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * v0.3.6: 탑승 중인 드라이버를 보여 주는 좌상단 작은 화면(PiP) 카드.
+ *
+ * 드라이버 선택 화면·하단 계기와 같은 초상화 리소스([DriverSpec.portrait])를 쓰고,
+ * 둥근 사각 프레임 + 이니셜 대체 + 이름 띠 + 패시브 배지로 작은 크기에서도 누가 타고
+ * 있는지 한눈에 보이게 한다. 리소스가 없으면(무명 드라이버) 이니셜로 대체한다.
+ */
+@Composable
+fun DriverPipCard(driver: DriverSpec, size: androidx.compose.ui.unit.Dp) {
+    val context = LocalContext.current
+    val resId = remember(driver.portrait) {
+        if (driver.portrait.isBlank()) 0
+        else context.resources.getIdentifier(driver.portrait, "drawable", context.packageName)
+    }
+    val radius = size * 0.24f
+    val shape = RoundedCornerShape(radius)
+    Box(
+        Modifier
+            .size(size)
+            .clip(shape)
+            .background(driver.accent.copy(alpha = 0.22f))
+            .border(1.5.dp, driver.accent.copy(alpha = 0.9f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (resId != 0) {
+            Image(
+                painter = painterResource(id = resId),
+                contentDescription = "${driver.name} 탑승 중",
+                contentScale = ContentScale.Crop,
+                // 초상화(2:3)의 얼굴이 위쪽에 있어 정사각 크롭은 위쪽을 기준으로 잡는다.
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                driver.name.take(1),
+                color = driver.accent,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black,
+            )
+        }
+        // 이름 띠(아래쪽 그라데이션 + 이름)
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(size * 0.42f)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color(0xE6000000)),
+                    )
+                )
+        )
+        Text(
+            driver.name,
+            color = Hd.Text,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 1.dp),
+            textAlign = TextAlign.Center,
+        )
+        // 패시브 배지(오른쪽 위)
+        if (driver.hasPassive) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(13.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC000000))
+                    .border(1.dp, driver.accent.copy(alpha = 0.9f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(driver.passive.icon, color = driver.accent, fontSize = 7.sp, fontWeight = FontWeight.Black)
             }
         }
     }

@@ -82,25 +82,32 @@ object SceneBuilder {
 
     // ---------------------------------------------------------------- 좌표
 
-    /** (s, lateral, 높이) -> 월드 좌표. */
+    /**
+     * (s, lateral, 높이) -> 월드 좌표. lateral + = 진행 방향 오른쪽.
+     *
+     * 좌표 규약(그리고 화면 오른쪽과의 관계)은 [ViewRig] 한 곳에만 적혀 있다. 도로·차선·
+     * 가드레일·가로등·표지판·경치가 모두 이 함수를 거치므로, 플레이어·교통 차량·아이템과
+     * 같은 월드에 놓인다.
+     */
     fun world(track: Track, s: Double, lateral: Double, y: Float = 0f): FloatArray {
         val p = track.poseAt(s)
-        val h = p.heading
         return floatArrayOf(
-            (p.x + cos(h) * lateral).toFloat(),
+            ViewRig.worldX(p, lateral).toFloat(),
             y,
-            (p.y - sin(h) * lateral).toFloat(),
+            ViewRig.worldZ(p, lateral).toFloat(),
         )
     }
 
+    /** 지점 s 에서 진행 방향 오른쪽 단위 벡터. */
     fun right(track: Track, s: Double): FloatArray {
         val h = track.poseAt(s).heading
-        return floatArrayOf(cos(h).toFloat(), 0f, (-sin(h)).toFloat())
+        return floatArrayOf(ViewRig.rightX(h).toFloat(), 0f, ViewRig.rightZ(h).toFloat())
     }
 
+    /** 지점 s 에서 진행 방향 단위 벡터. */
     fun forward(track: Track, s: Double): FloatArray {
         val h = track.poseAt(s).heading
-        return floatArrayOf(sin(h).toFloat(), 0f, cos(h).toFloat())
+        return floatArrayOf(ViewRig.forwardX(h).toFloat(), 0f, ViewRig.forwardZ(h).toFloat())
     }
 
     // ---------------------------------------------------------------- 노면

@@ -111,7 +111,12 @@ object NavProjection {
         return cur
     }
 
-    /** 한 점([s], [lat])을 플레이어([baseS], [baseLat]) 기준 미니맵 좌표(x 오른쪽, y 위)로. */
+    /**
+     * 한 점([s], [lat])을 플레이어([baseS], [baseLat]) 기준 미니맵 좌표(x 오른쪽, y 위)로.
+     *
+     * v0.3.6: [lat] 를 실제로 더한다(예전에는 인자만 받고 무시해 모든 차량이 도로 중심선에
+     * 찍혔다). 지도도 진행 방향 오른쪽이 +x 이므로 3D·2D 렌더러와 같은 좌우를 쓴다.
+     */
     fun project(
         track: Track,
         baseS: Double,
@@ -129,7 +134,7 @@ object NavProjection {
         val dx = p.x - base.x
         val dy = p.y - base.y
         val ahead = dx * fx + dy * fy
-        val latRel = dx * rx + dy * ry - baseLat
+        val latRel = dx * rx + dy * ry + lat - baseLat
         return (latRel * pxPerMeter).toFloat() to (ahead * pxPerMeter).toFloat()
     }
 

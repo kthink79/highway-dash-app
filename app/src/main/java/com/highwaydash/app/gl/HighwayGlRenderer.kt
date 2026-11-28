@@ -223,15 +223,16 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
         // ---- 카메라
+        // 월드 좌표·오른쪽 벡터·추적 카메라·투영은 ViewRig 한 곳에서 정의한다.
+        // (화면 오른쪽 = 진행 방향의 실제 오른쪽 → 조향 +1(우)이 화면에서도 오른쪽)
         val pose = t.poseAt(st.s)
         val h = pose.heading
-        val playerX = pose.x + cos(h) * st.lateral
-        val playerZ = pose.y - sin(h) * st.lateral
-        val speedT = (st.speedKmh / 220.0).coerceIn(0.0, 1.0)
-        val backDist = 11.0 + speedT * 2.2
-        val eyeH = 4.35 + speedT * 0.5
-        val targetEyeX = playerX - sin(h) * backDist
-        val targetEyeZ = playerZ - cos(h) * backDist
+        val playerX = ViewRig.playerX(pose, st.lateral)
+        val playerZ = ViewRig.playerZ(pose, st.lateral)
+        val target = ViewRig.targetEye(pose, st.lateral, st.speedKmh)
+        val targetEyeX = target[0]
+        val targetEyeZ = target[2]
+        val eyeH = target[1]
         if (camX.isNaN()) {
             camX = targetEyeX
             camZ = targetEyeZ
@@ -253,14 +254,15 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         val eyeY = camY + shakeY
         val eyeZ = camZ
 
-        val lookAhead = 34.0
-        val lookX = eyeX + sin(camYaw) * lookAhead
-        val lookY = eyeY - 1.9 + (if (st.braking) -0.2 else 0.0)
-        val lookZ = eyeZ + cos(camYaw) * lookAhead
-
-        Matrix.perspectiveM(proj, 0, 64f, viewW.toFloat() / viewH.toFloat(), 0.25f, 3000f)
-        Matrix.setLookAtM(view, 0, eyeX.toFloat(), eyeY.toFloat(), eyeZ.toFloat(), lookX.toFloat(), lookY.toFloat(), lookZ.toFloat(), 0f, 1f, 0f)
-        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        val look = ViewRig.lookPoint(eyeX, eyeY, eyeZ, camYaw, st.braking)
+        ViewRig.viewProjection(
+            proj = proj,
+            view = view,
+            vp = vp,
+            eyeX = eyeX, eyeY = eyeY, eyeZ = eyeZ,
+            lookX = look[0], lookY = look[1], lookZ = look[2],
+            aspect = viewW.toFloat() / viewH.toFloat(),
+        )
 
         // ---- 하늘 (깊이 쓰기 끔)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
@@ -305,8 +307,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             if (v.s < st.s - 160.0 || v.s > st.s + 900.0) continue
             val tp = t.poseAt(v.s)
             val lat = t.laneCenterAt(v.laneF, v.s)
-            val vx = tp.x + cos(tp.heading) * lat
-            val vz = tp.y - sin(tp.heading) * lat
+            val vx = ViewRig.worldX(tp, lat)
+            val vz = ViewRig.worldZ(tp, lat)
             val meshes = trafficMeshes[v.kind] ?: continue
             val mesh = meshes[((v.colorSeed % meshes.size) + meshes.size) % meshes.size]
             carModel(model, vx, 0.0, vz, tp.heading)
@@ -379,10 +381,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         val c = car ?: return
         val l = c.lengthM
         val w = c.widthM
-        val fx = sin(heading)
-        val fz = cos(heading)
-        val rx = cos(heading)
-        val rz = -sin(heading)
+        val fx = ViewRig.forwardX(heading)
+        val fz = ViewRig.forwardZ(heading)
+        val rx = ViewRig.rightX(heading)
+        val rz = ViewRig.rightZ(heading)
         fun wp(dx: Double, y: Float, dz: Double): FloatArray = floatArrayOf(
             (playerX + rx * dx + fx * dz).toFloat(), y, (playerZ + rz * dx + fz * dz).toFloat(),
         )
@@ -459,13 +461,13 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             if (v.s < st.s - 160.0 || v.s > st.s + 500.0) continue
             val tp = t.poseAt(v.s)
             val lat = t.laneCenterAt(v.laneF, v.s)
-            val cx = tp.x + cos(tp.heading) * lat
-            val cz = tp.y - sin(tp.heading) * lat
+            val cx = ViewRig.worldX(tp, lat)
+            val cz = ViewRig.worldZ(tp, lat)
             val ch = tp.heading
-            val cfx = sin(ch)
-            val cfz = cos(ch)
-            val crx = cos(ch)
-            val crz = -sin(ch)
+            val cfx = ViewRig.forwardX(ch)
+            val cfz = ViewRig.forwardZ(ch)
+            val crx = ViewRig.rightX(ch)
+            val crz = ViewRig.rightZ(ch)
             val halfL = v.kind.lengthM / 2
             val halfW = v.kind.widthM / 2
             for (side in intArrayOf(-1, 1)) {
@@ -479,8 +481,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         for (item in st.items) {
             if (abs(item.s - st.s) > 420.0) continue
             val ip = t.poseAt(item.s)
-            val ix = ip.x + cos(ip.heading) * item.lateral
-            val iz = ip.y - sin(ip.heading) * item.lateral
+            val ix = ViewRig.worldX(ip, item.lateral)
+            val iz = ViewRig.worldZ(ip, item.lateral)
             val (r, g, bl) = when (item.type) {
                 ItemType.COIN -> Triple(1f, 0.78f, 0.15f)
                 ItemType.REPAIR -> Triple(0.3f, 1f, 0.5f)
@@ -513,8 +515,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         r: Float, g: Float, bl: Float,
         a: Float,
     ) {
-        val rx = cos(camYaw).toFloat()
-        val rz = (-sin(camYaw)).toFloat()
+        val rx = ViewRig.rightX(camYaw).toFloat()
+        val rz = ViewRig.rightZ(camYaw).toFloat()
         fun quad(sz: Float, alpha: Float) {
             b.radialQuad(
                 floatArrayOf(x - rx * sz, y - sz, z - rz * sz),
@@ -549,10 +551,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 val dx = cos(ang) * rad
                 val dy = sin(ang) * rad * 0.55
                 val len = 5.0 + speedT * 16.0
-                val x0 = camX + sin(camYaw) * zOff + cos(camYaw) * dx
-                val z0 = camZ + cos(camYaw) * zOff - sin(camYaw) * dx
-                val x1 = camX + sin(camYaw) * (zOff + len) + cos(camYaw) * dx
-                val z1 = camZ + cos(camYaw) * (zOff + len) - sin(camYaw) * dx
+                val x0 = camX + ViewRig.forwardX(camYaw) * zOff + ViewRig.rightX(camYaw) * dx
+                val z0 = camZ + ViewRig.forwardZ(camYaw) * zOff + ViewRig.rightZ(camYaw) * dx
+                val x1 = camX + ViewRig.forwardX(camYaw) * (zOff + len) + ViewRig.rightX(camYaw) * dx
+                val z1 = camZ + ViewRig.forwardZ(camYaw) * (zOff + len) + ViewRig.rightZ(camYaw) * dx
                 val y0 = (camY + dy).toFloat()
                 b.triangle(
                     x0.toFloat(), y0, z0.toFloat(),
@@ -573,8 +575,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                     val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
                     val rad = 1.0 + SceneryHashUnit(seed, 2) * 26.0
                     val fall = (st.elapsed * 26.0 + i * 1.7) % 34.0
-                    val x = camX + cos(camYaw) * cos(ang) * rad + sin(camYaw) * (4.0 + fall)
-                    val z = camZ - sin(camYaw) * cos(ang) * rad + cos(camYaw) * (4.0 + fall)
+                    val x = camX + ViewRig.rightX(camYaw) * cos(ang) * rad + ViewRig.forwardX(camYaw) * (4.0 + fall)
+                    val z = camZ + ViewRig.rightZ(camYaw) * cos(ang) * rad + ViewRig.forwardZ(camYaw) * (4.0 + fall)
                     val y = (camY + 14.0 - fall * 0.7).toFloat()
                     b.triangle(
                         x.toFloat(), y, z.toFloat(),
@@ -592,8 +594,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                     val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
                     val rad = 1.0 + SceneryHashUnit(seed, 2) * 24.0
                     val fall = (st.elapsed * 5.0 + i * 1.3) % 30.0
-                    val x = camX + cos(camYaw) * cos(ang) * rad + sin(camYaw) * (5.0 + fall)
-                    val z = camZ - sin(camYaw) * cos(ang) * rad + cos(camYaw) * (5.0 + fall)
+                    val x = camX + ViewRig.rightX(camYaw) * cos(ang) * rad + ViewRig.forwardX(camYaw) * (5.0 + fall)
+                    val z = camZ + ViewRig.rightZ(camYaw) * cos(ang) * rad + ViewRig.forwardZ(camYaw) * (5.0 + fall)
                     val y = (camY + 12.0 - fall * 0.55).toFloat()
                     b.radialQuad(
                         floatArrayOf(x.toFloat() - 0.15f, y - 0.15f, z.toFloat()),
