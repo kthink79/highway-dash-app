@@ -598,7 +598,7 @@ private fun ProgressBar(progress: Double, remaining: Double, course: Track) {
         ) {
             Box(
                 Modifier
-                    .fillMaxWidth(progress.toFloat().coerceIn(0f, 1f))
+                    .fillMaxWidth(progress.safeFraction())
                     .fillMaxHeight()
                     .background(Brush.horizontalGradient(listOf(Hd.Cyan, Hd.Green)))
             )
@@ -636,7 +636,7 @@ private fun HudBar(label: String, value: Float, color: Color, valueText: String,
         ) {
             Box(
                 Modifier
-                    .fillMaxWidth(value.coerceIn(0f, 1f))
+                    .fillMaxWidth(value.safeFraction())
                     .fillMaxHeight()
                     .background(color)
             )
@@ -706,3 +706,11 @@ private fun GhostButton2(text: String, onClick: () -> Unit) {
         Text(text, color = Hd.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
+
+/**
+ * v0.3.4: 레이아웃 비율(fillMaxWidth)에 NaN·무한대가 들어가면 Compose 가 예외로 죽는다.
+ * 계기·진행률 계산이 어떤 이유로든 유한하지 않은 값을 내면 0 으로 그린다.
+ */
+private fun Double.safeFraction(): Float = if (isFinite()) toFloat().coerceIn(0f, 1f) else 0f
+
+private fun Float.safeFraction(): Float = if (isFinite()) coerceIn(0f, 1f) else 0f

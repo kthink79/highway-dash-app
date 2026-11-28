@@ -39,7 +39,9 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
     hudTick
     val w = size.width
     val h = size.height
-    if (w < 20f || h < 20f) return
+    // v0.3.4: 캔버스 크기가 아직 확정되지 않았거나 NaN·무한대가 들어오면 Path·drawRoundRect 가
+    // 예외를 던져 메인 스레드가 죽을 수 있다. 그런 프레임은 그리지 않고 빠진다.
+    if (!w.isFinite() || !h.isFinite() || w < 20f || h < 20f) return
     val track = sim.track
     val panelR = CornerRadius(w * 0.10f, w * 0.10f)
     val mapBottom = h * 0.76f
@@ -83,11 +85,14 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
             anchorY = anchorY,
             stepM = 6.0,
         )
-        if (pts.size >= 2) {
+        // 투영 결과에 NaN·무한대가 섞이면 Path 가 깨진다. 유한한 점만 골라 그린다.
+        val safePts = if (pts.all { it.x.isFinite() && it.y.isFinite() }) pts
+        else pts.filter { it.x.isFinite() && it.y.isFinite() }
+        if (safePts.size >= 2) {
             fun buildPath(): Path {
                 val p = Path()
-                p.moveTo(pts[0].x, pts[0].y)
-                for (i in 1 until pts.size) p.lineTo(pts[i].x, pts[i].y)
+                p.moveTo(safePts[0].x, safePts[0].y)
+                for (i in 1 until safePts.size) p.lineTo(safePts[i].x, safePts[i].y)
                 return p
             }
             val line = buildPath()
@@ -109,7 +114,7 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
                 val (mx, my) = NavProjection.project(track, sim.s, sim.lateral, ss, 0.0, ppm)
                 val x = anchorX + mx
                 val y = anchorY - my
-                if (y < mapBottom && y > 4f && x > 4f && x < w - 4f) {
+                if (x.isFinite() && y.isFinite() && y < mapBottom && y > 4f && x > 4f && x < w - 4f) {
                     drawCircle(
                         if (span in track.scenery.tunnels) Color(0xFFA78BFA) else Color(0xFF38BDF8),
                         max(1.6f, w * 0.014f),
@@ -128,6 +133,7 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
             )
             val x = anchorX + mx
             val y = anchorY - my
+            if (!x.isFinite() || !y.isFinite()) continue
             if (y < 3f || y > mapBottom - 1f || x < 2f || x > w - 2f) continue
             val c = when (car.kind) {
                 TrafficKind.TRUCK, TrafficKind.BUS -> Color(0xFFFFB020)
@@ -144,9 +150,9 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
         val (ex, ey) = NavProjection.project(track, sim.s, sim.lateral, track.length, 0.0, ppm)
         var fx = anchorX + ex
         var fy = anchorY - ey
-        val onMap = fy > 6f && fy < mapBottom - 4f
-        fy = fy.coerceIn(6f, mapBottom - 5f)
-        fx = fx.coerceIn(7f, w - 7f)
+        val onMap = fx.isFinite() && fy.isFinite() && fy > 6f && fy < mapBottom - 4f
+        if (fx.isFinite()) fx = fx.coerceIn(7f, w - 7f)
+        if (fy.isFinite()) fy = fy.coerceIn(6f, mapBottom - 5f)
         if (onMap) {
             drawLine(Color(0xFF0B1119), Offset(fx, fy), Offset(fx, fy - w * 0.10f), max(1.4f, w * 0.012f))
             val flag = Path()
@@ -324,6 +330,8 @@ private fun DrawScope.drawSmallText(
     alignEnd: Boolean = false,
     maxWidth: Float = 1_000_000f,
 ) {
+    if (!x.isFinite() || !y.isFinite() || !sizeSp.isFinite()) return
+    val safeMax = if (maxWidth.isFinite()) maxWidth else 1_000_000f
     val layout = textMeasurer.measure(
         text = AnnotatedString(text),
         style = TextStyle(
@@ -333,9 +341,10 @@ private fun DrawScope.drawSmallText(
         ),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        constraints = Constraints(maxWidth = maxWidth.toInt().coerceIn(1, 1_000_000)),
+        constraints = Constraints(maxWidth = safeMax.toInt().coerceIn(1, 1_000_000)),
     )
     val dx = if (alignEnd) x - layout.size.width else x
     val dy = min(y, size.height - layout.size.height - 1f).coerceAtLeast(0f)
+    if (!dx.isFinite() || !dy.isFinite()) return
     drawText(layout, topLeft = Offset(dx, dy))
 }

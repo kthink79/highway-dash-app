@@ -1,7 +1,12 @@
 package com.highwaydash.app.gl
 
 /**
- * EGL 구성 선택용 상수·후보 목록 (v0.3.3).
+ * EGL 구성 선택용 상수·후보 목록 (v0.3.3 기획, v0.3.4 부터 참고용 유틸).
+ *
+ * v0.3.4: 이 후보 목록을 쓰는 `MsaaConfigChooser` 가 "출발" 크래시의 원인이라
+ * `HighwayGlView` 는 v0.3.1 에서 검증된 기본 구성(`setEGLConfigChooser(8,8,8,8,16,0)`)을
+ * 쓴다. 이 파일은 EGL 속성·판정 로직과 그 단위 테스트를 남겨 두기 위한 것이며
+ * 런타임 경로에서는 호출되지 않는다.
  *
  * `GLSurfaceView` 의 기본 `setEGLConfigChooser(8,8,8,8,16,0)` 는 멀티샘플링을 요청하지 않아
  * 차선·차량 외곽선에 계단 현상이 남았다. 여기서는 **EGL_SAMPLE_BUFFERS=1, EGL_SAMPLES=4**
