@@ -44,6 +44,8 @@ object Shaders {
         uniform float uFogEnd;
         uniform vec3 uLightDir;
         uniform vec3 uCamera;
+        uniform vec3 uSkyTop;
+        uniform vec3 uSkyHorizon;
         uniform float uWet;
         uniform float uNight;
         varying vec3 vNormal;
@@ -61,6 +63,8 @@ object Shaders {
             vec3 viewDir = normalize(uCamera - vWorld);
             vec3 base = vColor;
             float emissive = 0.0;
+            // 1.0 이면 아래 공통 조명식을 쓰지 않고 이 분기에서 만든 색을 그대로 쓴다(차체 도장).
+            float raw = 0.0;
 
             if (vFlag > 0.5 && vFlag < 1.5) {
                 // ---- 아스팔트: 자갈 노이즈 + 차선 방향 미세 줄무늬
@@ -91,10 +95,10 @@ object Shaders {
                 // ---- 유리: 어둡고 강한 반사
                 vec3 h = normalize(normalize(uLightDir) + viewDir);
                 float spec = pow(max(dot(n, h), 0.0), 90.0);
-                base = mix(base * 0.35, vec3(0.55, 0.68, 0.82), 0.24);
-                base += vec3(spec) * 1.15;
+                base = mix(base * 0.30, uSkyHorizon * 0.85, 0.22);
+                base += vec3(spec) * 1.05;
                 emissive = 0.0;
-            } else if (vFlag > 4.5) {
+            } else if (vFlag > 4.5 && vFlag < 5.5) {
                 // ---- 수면: 잔물결 + 반사
                 float ripple = sin(vWorld.x * 0.55 + vWorld.z * 0.9) * 0.5 + 0.5;
                 vec3 h = normalize(normalize(uLightDir) + viewDir);
@@ -102,11 +106,35 @@ object Shaders {
                 base += vec3(0.10, 0.14, 0.20) * ripple;
                 base += vec3(1.0, 0.86, 0.62) * spec * 0.85;
                 emissive = 0.12;
+            } else if (vFlag > 5.5 && vFlag < 6.5) {
+                // ---- 차체 도장: 프레넬 림 + 하늘/지평선 환경 반사 + 클리어코트 스페큘러
+                float ndv = max(dot(n, viewDir), 0.0);
+                vec3 refl = reflect(-viewDir, n);
+                float up = clamp(refl.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 sky = mix(uSkyHorizon, uSkyTop, pow(up, 0.85));
+                // 지평선 근처에서 밝게 번지는 빛 띠(도장에 비치는 조명·태양)
+                sky += uSkyHorizon * smoothstep(0.22, 0.0, abs(refl.y)) * 0.65;
+                float fres = pow(1.0 - ndv, 4.0);
+                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                float coat = pow(max(dot(n, h), 0.0), 220.0);
+                float broad = pow(max(dot(n, h), 0.0), 26.0);
+                float body = max(dot(n, normalize(uLightDir)), 0.0);
+                base = vColor * (0.26 + 0.62 * body + 0.10 * ndv);
+                base = mix(base, sky, 0.16 + 0.55 * fres);
+                base += sky * fres * 0.55;
+                base += vec3(1.0, 0.97, 0.90) * coat * (1.25 + 0.80 * uNight);
+                base += vec3(1.0) * broad * 0.10;
+                raw = 1.0;
+            } else if (vFlag >= 6.5) {
+                // ---- 고무·무광 몰딩: 거의 반사 없음
+                base = base * (0.80 + 0.20 * max(dot(n, normalize(uLightDir)), 0.0));
+                emissive = 0.0;
             }
 
             float diff = max(dot(n, normalize(uLightDir)), 0.0);
             vec3 lit = base * (0.36 + 0.64 * diff);
             lit = mix(lit, base * 1.45, emissive);
+            if (raw > 0.5) lit = base;
             float fog = clamp((vDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
             fog = fog * fog;
             vec3 col = mix(lit, uFogColor, fog);
@@ -117,19 +145,36 @@ object Shaders {
     const val GLOW_VS = """
         uniform mat4 uMVP;
         attribute vec3 aPos;
+        attribute vec2 aUv;
         attribute vec4 aColor;
         varying vec4 vColor;
+        varying vec2 vUv;
         void main() {
+            vUv = aUv;
             vColor = aColor;
             gl_Position = uMVP * vec4(aPos, 1.0);
         }
     """
 
+    /**
+     * 빛무리 프래그먼트 셰이더.
+     *
+     * UV 중심에서 밝고 |uv| = 1 에서 완전히 사라진다(사각형 경계 제거).
+     * 원뿔광처럼 uv 를 [0,1] 로 늘려 주면 길이 방향으로도 부드럽게 페이드된다.
+     * UV 를 (0,0) 으로 준 정점은 감쇠 없이 균일하게 그려진다(스피드 라인·비).
+     */
     const val GLOW_FS = """
         precision mediump float;
         varying vec4 vColor;
+        varying vec2 vUv;
         void main() {
-            gl_FragColor = vec4(vColor.rgb, vColor.a);
+            float r2 = dot(vUv, vUv);
+            float fade = exp(-r2 * 3.6) * smoothstep(1.0, 0.25, r2);
+            float a = vColor.a * fade;
+            if (a < 0.002) discard;
+            // 중심 심지(core)를 살짝 밝게 — 뿌연 원이 아니라 빛처럼 보이게 한다.
+            vec3 rgb = vColor.rgb * (0.72 + 0.55 * exp(-r2 * 6.0));
+            gl_FragColor = vec4(rgb, a);
         }
     """
 

@@ -4,6 +4,7 @@ import com.highwaydash.app.route.SceneryHash
 import com.highwaydash.app.route.SceneryKind
 import com.highwaydash.app.route.SceneryProfile
 import com.highwaydash.app.route.Track
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
@@ -37,6 +38,8 @@ object SceneBuilder {
     private val WATER = floatArrayOf(0.035f, 0.075f, 0.115f)
     private val STEEL = floatArrayOf(0.62f, 0.66f, 0.72f)
     private val SIGN_YELLOW = floatArrayOf(1.0f, 0.82f, 0.10f)
+    private val LAMP_POLE = floatArrayOf(0.30f, 0.32f, 0.35f)
+    private val LAMP_HOUSING = floatArrayOf(0.13f, 0.14f, 0.16f)
 
     class Scene(
         val road: GlMesh,
@@ -363,19 +366,12 @@ object SceneBuilder {
                 }
             }
         }
-        // 가로등(모든 구간 공통, 60m 간격)
+        // 가로등(모든 구간 공통, 60m 간격) — 기둥 + 곡선 암 + 램프 하우징
         var s = 20.0
         while (s < len) {
             val half = track.halfWidthAt(s)
-            val base = world(track, s, half + 2.3, 0f)
-            b.box(base[0], 4.2f, base[2], 0.16f, 8.4f, 0.16f, 0.28f, 0.30f, 0.33f)
-            val armDir = right(track, s)
-            val headLat = half + 0.9
-            val head = world(track, s, headLat, 8.2f)
-            b.box(head[0], 8.2f, head[2], 0.5f, 0.16f, 0.24f, 1.0f, 0.92f, 0.72f, GlFormat.FLAG_EMISSIVE)
-            // 빛무리(카메라 방향과 무관하게 보이도록 십자 두 장)
-            glowCross(glows, head[0], 8.0f, head[2], 1.5f, 0.85f, 0.62f, 0.30f)
-            glowCross(glows, head[0], 7.9f, head[2], 3.4f, 0.95f, 0.72f, 0.28f)
+            val base = world(track, s, half + 2.4, 0f)
+            buildStreetLamp(b, track, s, base[0], base[2], half, glows)
             s += 60.0
         }
         // 방음벽
@@ -423,7 +419,7 @@ object SceneBuilder {
                 // 옥상 항공등
                 if (height > 55.0) {
                     b.box(p[0], height.toFloat() + 1.2f, p[2], 0.5f, 1.2f, 0.5f, 1.0f, 0.15f, 0.12f, GlFormat.FLAG_EMISSIVE)
-                    glowCross(glows, p[0], height.toFloat() + 1.6f, p[2], 4.0f, 1.0f, 0.15f, 0.10f)
+                    glowCross(glows, p[0], height.toFloat() + 1.6f, p[2], 1.5f, 1.0f, 0.16f, 0.12f, 0.20f)
                 }
                 // 네온 간판(도심 근접 건물)
                 if (kind == SceneryKind.CITY_CORE && r > 0.55 && height > 24.0) {
@@ -443,7 +439,7 @@ object SceneBuilder {
                     val cb = if (hue > 0.66) 1.0f else 0.85f
                     val n = right(track, s)
                     b.quad(c0, c1, c2, c3, -n[0] * side, 0f, -n[2] * side, cr, cg, cb, GlFormat.FLAG_EMISSIVE)
-                    glowCross(glows, sp[0], sp[1], sp[2], 6.0f, cr, cg, cb * 0.5f * 0.4f)
+                    glowCross(glows, sp[0], sp[1], sp[2], 2.4f, cr, cg, cb * 0.8f, 0.18f)
                 }
             }
             s += if (kind == SceneryKind.CITY_CORE) 46.0 else 70.0
@@ -474,24 +470,9 @@ object SceneBuilder {
                 if (r < 0.25) continue
                 val lat = side * (track.halfWidthAt(s) + 6.0 + r * 46.0)
                 val p = world(track, s, lat, 0f)
-                val h = (6.0 + r * 9.0).toFloat()
-                b.box(p[0], h * 0.25f, p[2], 0.35f, h * 0.5f, 0.35f, TRUNK[0], TRUNK[1], TRUNK[2])
-                // 원뿔(4면 피라미드)
-                val w = (1.6 + r * 1.6).toFloat()
-                val baseY = h * 0.45f
-                val tipY = h * 1.55f
+                val h = (5.0 + r * 7.0).toFloat()
                 val color = if (i % 2 == 0) TREE else TREE_DARK
-                for (k in 0..3) {
-                    val a0 = k * Math.PI / 2.0
-                    val a1 = (k + 1) * Math.PI / 2.0
-                    b.triangle(
-                        p[0] + (cos(a0) * w).toFloat(), baseY, p[2] + (sin(a0) * w).toFloat(),
-                        p[0] + (cos(a1) * w).toFloat(), baseY, p[2] + (sin(a1) * w).toFloat(),
-                        p[0], tipY, p[2],
-                        (cos((a0 + a1) / 2) * 0.7).toFloat(), 0.5f, (sin((a0 + a1) / 2) * 0.7).toFloat(),
-                        color[0], color[1], color[2], GlFormat.FLAG_MATTE,
-                    )
-                }
+                buildTree(b, p[0], p[2], h, (1.4 + r * 1.5).toFloat(), color)
             }
             s += 17.0
             i++
@@ -509,18 +490,8 @@ object SceneBuilder {
                     val lat = side * (track.halfWidthAt(s) + 20.0 + r * 90.0)
                     val p = world(track, s, lat, 0f)
                     if (r > 0.55) {
-                        val h = (5.0 + r * 5.0).toFloat()
-                        b.box(p[0], h * 0.3f, p[2], 0.3f, h * 0.6f, 0.3f, TRUNK[0], TRUNK[1], TRUNK[2])
-                        val w = 2.2f
-                        for (k in 0..3) {
-                            val a0 = k * Math.PI / 2.0
-                            val a1 = (k + 1) * Math.PI / 2.0
-                            b.triangle(
-                                p[0] + (cos(a0) * w).toFloat(), h * 0.5f, p[2] + (sin(a0) * w).toFloat(),
-                                p[0] + (cos(a1) * w).toFloat(), h * 0.5f, p[2] + (sin(a1) * w).toFloat(),
-                                p[0], h * 1.4f, p[2], 0f, 0.6f, 0f, TREE[0], TREE[1], TREE[2], GlFormat.FLAG_MATTE,
-                            )
-                        }
+                        val h = (4.5 + r * 4.5).toFloat()
+                        buildTree(b, p[0], p[2], h, 1.9f, TREE)
                     } else {
                         b.box(p[0], 0.35f, p[2], 6.0f, 0.7f, 6.0f, 0.20f, 0.19f, 0.12f)
                     }
@@ -566,7 +537,7 @@ object SceneBuilder {
                 // 사장교 주탑
                 b.box(p[0], 18f, p[2], 1.6f, 36f, 1.6f, CONCRETE[0], CONCRETE[1], CONCRETE[2])
                 b.box(p[0], 35.5f, p[2], 3.2f, 1.0f, 3.2f, CONCRETE[0], CONCRETE[1], CONCRETE[2])
-                glowCross(glows, p[0], 37.5f, p[2], 6.0f, 1.0f, 0.25f, 0.2f)
+                glowCross(glows, p[0], 37.5f, p[2], 2.8f, 1.0f, 0.35f, 0.25f, 0.16f)
                 // 케이블(얇은 사각형) — 주탑에서 좌우로 늘어진다
                 for (k in 1..6) {
                     val d = k * 10.0
@@ -632,30 +603,203 @@ object SceneBuilder {
 
     // ---------------------------------------------------------------- 빛무리
 
-    /** 카메라 방향과 무관하게 보이도록 서로 수직인 두 장의 빛무리. */
+    /** 카메라 방향과 무관하게 보이도록 서로 수직인 두 장 + 지면 반사를 원형 감쇠로 그린다. */
     private fun glowCross(
         g: GlowBuilder,
         x: Float, y: Float, z: Float,
         size: Float,
         r: Float, gcol: Float, b: Float,
+        alpha: Float = 0.22f,
     ) {
         // 수직면 1
-        g.quad(
+        g.radialQuad(
             floatArrayOf(x - size, y - size, z), floatArrayOf(x + size, y - size, z),
             floatArrayOf(x + size, y + size, z), floatArrayOf(x - size, y + size, z),
-            r, gcol, b, 0.22f,
+            r, gcol, b, alpha,
         )
         // 수직면 2
-        g.quad(
+        g.radialQuad(
             floatArrayOf(x, y - size, z - size), floatArrayOf(x, y - size, z + size),
             floatArrayOf(x, y + size, z + size), floatArrayOf(x, y + size, z - size),
-            r, gcol, b, 0.22f,
+            r, gcol, b, alpha,
         )
-        // 지면 반사
-        g.quad(
-            floatArrayOf(x - size, 0.05f, z - size), floatArrayOf(x + size, 0.05f, z - size),
-            floatArrayOf(x + size, 0.05f, z + size), floatArrayOf(x - size, 0.05f, z + size),
-            r, gcol, b, 0.10f,
+        // 지면 반사(납작한 타원)
+        g.radialQuad(
+            floatArrayOf(x - size * 1.2f, 0.05f, z - size * 1.2f), floatArrayOf(x + size * 1.2f, 0.05f, z - size * 1.2f),
+            floatArrayOf(x + size * 1.2f, 0.05f, z + size * 1.2f), floatArrayOf(x - size * 1.2f, 0.05f, z + size * 1.2f),
+            r, gcol, b, alpha * 0.45f,
         )
+    }
+
+    // ---------------------------------------------------------------- 나무·기둥
+
+    /** 8~10각 원뿔 2~3단으로 만든 부드러운 나무. */
+    private fun buildTree(
+        b: MeshBuilder,
+        x: Float, z: Float,
+        height: Float,
+        width: Float,
+        color: FloatArray,
+    ) {
+        cylinder(b, x, 0f, z, 0.20f, height * 0.52f, 0.11f, 6, TRUNK)
+        val tiers = 3
+        for (k in 0 until tiers) {
+            val baseY = height * (0.30f + 0.185f * k)
+            val radius = width * (1f - 0.24f * k)
+            val ch = height * (0.52f - 0.06f * k)
+            val c = if (k % 2 == 0) color else floatArrayOf(color[0] * 0.86f, color[1] * 0.88f, color[2] * 0.86f)
+            cone(b, x, baseY, z, radius, ch, 9, c)
+        }
+    }
+
+    /** 위로 좁아지는 원뿔. 측면 법선을 방사 방향 + 기울기로 주어 각이 지지 않는다. */
+    private fun cone(
+        b: MeshBuilder,
+        cx: Float, baseY: Float, cz: Float,
+        radius: Float, height: Float,
+        segs: Int,
+        color: FloatArray,
+    ) {
+        val slope = radius / height.coerceAtLeast(0.01f)
+        val tipY = baseY + height
+        for (j in 0 until segs) {
+            val a0 = 2.0 * Math.PI * j / segs
+            val a1 = 2.0 * Math.PI * (j + 1) / segs
+            val am = (a0 + a1) * 0.5
+            val x0 = cx + (cos(a0) * radius).toFloat()
+            val z0 = cz + (sin(a0) * radius).toFloat()
+            val x1 = cx + (cos(a1) * radius).toFloat()
+            val z1 = cz + (sin(a1) * radius).toFloat()
+            val n0 = normalise(cos(a0).toFloat(), slope, sin(a0).toFloat())
+            val n1 = normalise(cos(a1).toFloat(), slope, sin(a1).toFloat())
+            val nm = normalise(cos(am).toFloat(), slope, sin(am).toFloat())
+            b.vertex(x0, baseY, z0, n0[0], n0[1], n0[2], color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(x1, baseY, z1, n1[0], n1[1], n1[2], color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx, tipY, cz, nm[0], nm[1], nm[2], color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+        }
+    }
+
+    /** 수직 원통(나무 줄기·가로등 기둥). */
+    private fun cylinder(
+        b: MeshBuilder,
+        cx: Float, y0: Float, cz: Float,
+        r0: Float, y1: Float, r1: Float,
+        segs: Int,
+        color: FloatArray,
+    ) {
+        for (j in 0 until segs) {
+            val a0 = 2.0 * Math.PI * j / segs
+            val a1 = 2.0 * Math.PI * (j + 1) / segs
+            val c0 = cos(a0).toFloat()
+            val s0 = sin(a0).toFloat()
+            val c1 = cos(a1).toFloat()
+            val s1 = sin(a1).toFloat()
+            b.vertex(cx + c0 * r0, y0, cz + s0 * r0, c0, 0f, s0, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx + c1 * r0, y0, cz + s1 * r0, c1, 0f, s1, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx + c1 * r1, y1, cz + s1 * r1, c1, 0f, s1, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx + c0 * r0, y0, cz + s0 * r0, c0, 0f, s0, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx + c1 * r1, y1, cz + s1 * r1, c1, 0f, s1, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(cx + c0 * r1, y1, cz + s0 * r1, c0, 0f, s0, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+        }
+    }
+
+    /** 두 점 사이의 원통 조각(가로등 곡선 암). */
+    private fun tubeSegment(
+        b: MeshBuilder,
+        p0: FloatArray, p1: FloatArray,
+        r0: Float, r1: Float,
+        segs: Int,
+        color: FloatArray,
+    ) {
+        val ax = p1[0] - p0[0]
+        val ay = p1[1] - p0[1]
+        val az = p1[2] - p0[2]
+        val len = sqrt(ax * ax + ay * ay + az * az)
+        if (len < 1e-5f) return
+        val tx = ax / len
+        val ty = ay / len
+        val tz = az / len
+        var ux: Float
+        var uy: Float
+        var uz: Float
+        if (abs(ty) < 0.9f) {
+            ux = -tz
+            uy = 0f
+            uz = tx
+        } else {
+            ux = 1f
+            uy = 0f
+            uz = 0f
+        }
+        val ul = sqrt(ux * ux + uy * uy + uz * uz)
+        ux /= ul; uy /= ul; uz /= ul
+        val vx = ty * uz - tz * uy
+        val vy = tz * ux - tx * uz
+        val vz = tx * uy - ty * ux
+        for (j in 0 until segs) {
+            val a0 = 2.0 * Math.PI * j / segs
+            val a1 = 2.0 * Math.PI * (j + 1) / segs
+            val c0 = cos(a0).toFloat()
+            val s0 = sin(a0).toFloat()
+            val c1 = cos(a1).toFloat()
+            val s1 = sin(a1).toFloat()
+            val n0x = ux * c0 + vx * s0
+            val n0y = uy * c0 + vy * s0
+            val n0z = uz * c0 + vz * s0
+            val n1x = ux * c1 + vx * s1
+            val n1y = uy * c1 + vy * s1
+            val n1z = uz * c1 + vz * s1
+            b.vertex(p0[0] + n0x * r0, p0[1] + n0y * r0, p0[2] + n0z * r0, n0x, n0y, n0z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(p0[0] + n1x * r0, p0[1] + n1y * r0, p0[2] + n1z * r0, n1x, n1y, n1z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(p1[0] + n1x * r1, p1[1] + n1y * r1, p1[2] + n1z * r1, n1x, n1y, n1z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(p0[0] + n0x * r0, p0[1] + n0y * r0, p0[2] + n0z * r0, n0x, n0y, n0z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(p1[0] + n1x * r1, p1[1] + n1y * r1, p1[2] + n1z * r1, n1x, n1y, n1z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.vertex(p1[0] + n0x * r1, p1[1] + n0y * r1, p1[2] + n0z * r1, n0x, n0y, n0z, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+        }
+    }
+
+    /** 가로등: 기둥 + 도로 쪽으로 휘는 곡선 암 + 아래를 향한 램프 하우징. */
+    private fun buildStreetLamp(
+        b: MeshBuilder,
+        track: Track,
+        s: Double,
+        poleX: Float,
+        poleZ: Float,
+        half: Double,
+        glows: GlowBuilder,
+    ) {
+        val poleH = 7.7f
+        cylinder(b, poleX, 0f, poleZ, 0.13f, poleH, 0.085f, 8, LAMP_POLE)
+        // 곡선 암: 사분원을 따라 도로 위로 뻗은 뒤 살짝 내려온다.
+        val r = right(track, s)
+        val toRoadX = -r[0]
+        val toRoadZ = -r[2]
+        val segs = 5
+        var prev = floatArrayOf(poleX, poleH, poleZ)
+        val armLen = 2.0f
+        val rise = 0.85f
+        for (k in 1..segs) {
+            val t = k.toFloat() / segs
+            val ang = (t * Math.PI * 0.5)
+            val d = armLen * sin(ang.toDouble()).toFloat()
+            val dy = rise * (1f - cos(ang.toDouble()).toFloat())
+            val cur = floatArrayOf(poleX + toRoadX * d, poleH + dy, poleZ + toRoadZ * d)
+            tubeSegment(b, prev, cur, 0.075f - 0.004f * k, 0.075f - 0.004f * (k + 1), 6, LAMP_POLE)
+            prev = cur
+        }
+        // 램프 하우징(아래를 향한 납작한 상자) + 발광 렌즈
+        val hx = prev[0]
+        val hy = prev[1]
+        val hz = prev[2]
+        b.box(hx, hy - 0.08f, hz, 0.46f, 0.14f, 0.90f, LAMP_HOUSING[0], LAMP_HOUSING[1], LAMP_HOUSING[2], GlFormat.FLAG_MATTE)
+        b.box(hx, hy - 0.15f, hz, 0.34f, 0.03f, 0.74f, 1.0f, 0.92f, 0.72f, GlFormat.FLAG_EMISSIVE)
+        // 빛무리(작고 부드러운 원형)
+        glowCross(glows, hx, hy - 0.20f, hz, 0.80f, 0.95f, 0.78f, 0.52f, 0.42f)
+        glowCross(glows, hx, hy - 0.22f, hz, 2.10f, 0.95f, 0.76f, 0.48f, 0.16f)
+    }
+
+    private fun normalise(x: Float, y: Float, z: Float): FloatArray {
+        val l = sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f)
+        return floatArrayOf(x / l, y / l, z / l)
     }
 }

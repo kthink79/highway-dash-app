@@ -69,6 +69,11 @@ object GlFormat {
     const val FLAG_BUILDING = 3f
     const val FLAG_GLASS = 4f
     const val FLAG_WATER = 5f
+
+    /** 자동차 도장: 프레넬 림 + 환경 반사 + 클리어코트 하이라이트를 계산한다. */
+    const val FLAG_CAR_PAINT = 6f
+    /** 타이어·범프 몰딩 같은 무광 고무/플라스틱. */
+    const val FLAG_RUBBER = 7f
 }
 
 /**
@@ -183,7 +188,7 @@ class MeshBuilder(initialFloats: Int = 8192) {
 }
 
 /** GPU 정점 버퍼 하나. */
-class GlMesh(private val vertices: FloatArray) {
+class GlMesh(internal val vertices: FloatArray) {
 
     private var vbo = 0
     val vertexCount: Int = vertices.size / GlFormat.FLOATS
@@ -240,22 +245,89 @@ class GlMesh(private val vertices: FloatArray) {
     }
 }
 
-/** 가산 혼합용(빛무리·스피드 라인) 정점: 위치(3) · 색+알파(4). */
-class GlowBuilder(initialFloats: Int = 1024) {
+/** 가산 혼합 빛의 UV 모서리 (-1,-1)~(1,1). */
+private val GLOW_UV_MM = floatArrayOf(-1f, -1f)
+private val GLOW_UV_PM = floatArrayOf(1f, -1f)
+private val GLOW_UV_PP = floatArrayOf(1f, 1f)
+private val GLOW_UV_MP = floatArrayOf(-1f, 1f)
+
+/**
+ * 가산 혼합용(빛무리·헤드라이트·언더글로우·파티클) 정점:
+ * 위치(3) · UV(2) · 색+알파(4) = 9 float (stride 36 bytes).
+ *
+ * UV 규약: 빛의 중심이 (0,0)이고 |uv| = 1 이 빛의 가장자리다. 프래그먼트 셰이더가
+ * `r2 = dot(vUv, vUv)` 로 원형/타원형 감쇠를 계산하므로 사각형 경계가 화면에 남지 않는다.
+ * UV 를 (0,0) 으로 넘기면 예전처럼 균일한 반투명 면(스피드 라인·비·눈처럼 얇은 요소)이 된다.
+ */
+class GlowBuilder(initialFloats: Int = 2048) {
+
+    companion object {
+        const val FLOATS = 9
+        const val STRIDE = FLOATS * 4
+    }
+
     private var data = FloatArray(initialFloats)
     private var count = 0
 
+    val vertexCount: Int get() = count / FLOATS
+
+    fun vertex(
+        x: Float, y: Float, z: Float,
+        u: Float, v: Float,
+        r: Float, g: Float, b: Float, a: Float,
+    ) {
+        if (count + FLOATS > data.size) data = data.copyOf(data.size * 2)
+        data[count++] = x
+        data[count++] = y
+        data[count++] = z
+        data[count++] = u
+        data[count++] = v
+        data[count++] = r
+        data[count++] = g
+        data[count++] = b
+        data[count++] = a
+    }
+
+    /** UV 를 직접 지정한 삼각형(원뿔광·화염처럼 끝으로 사라져야 하는 빛). */
+    fun triangleUv(
+        p0: FloatArray, p1: FloatArray, p2: FloatArray,
+        uv0: FloatArray, uv1: FloatArray, uv2: FloatArray,
+        r: Float, g: Float, b: Float, a: Float,
+    ) {
+        vertex(p0[0], p0[1], p0[2], uv0[0], uv0[1], r, g, b, a)
+        vertex(p1[0], p1[1], p1[2], uv1[0], uv1[1], r, g, b, a)
+        vertex(p2[0], p2[1], p2[2], uv2[0], uv2[1], r, g, b, a)
+    }
+
+    /** UV 를 직접 지정한 사각형. uv 는 (좌하, 우하, 우상, 좌상) 순서. */
+    fun quadUv(
+        p0: FloatArray, p1: FloatArray, p2: FloatArray, p3: FloatArray,
+        uv0: FloatArray, uv1: FloatArray, uv2: FloatArray, uv3: FloatArray,
+        r: Float, g: Float, b: Float, a: Float,
+    ) {
+        triangleUv(p0, p1, p2, uv0, uv1, uv2, r, g, b, a)
+        triangleUv(p0, p2, p3, uv0, uv2, uv3, r, g, b, a)
+    }
+
+    /** 사각형 네 모서리에 (-1,-1)~(1,1) UV 를 붙여 원형/타원형 빛무리로 만든다. */
+    fun radialQuad(
+        p0: FloatArray, p1: FloatArray, p2: FloatArray, p3: FloatArray,
+        r: Float, g: Float, b: Float, a: Float,
+    ) = quadUv(p0, p1, p2, p3, GLOW_UV_MM, GLOW_UV_PM, GLOW_UV_PP, GLOW_UV_MP, r, g, b, a)
+
+    /** 균일한(UV 없는) 삼각형 — 얇은 선/입자. */
     fun triangle(
         x0: Float, y0: Float, z0: Float,
         x1: Float, y1: Float, z1: Float,
         x2: Float, y2: Float, z2: Float,
         r: Float, g: Float, b: Float, a: Float,
     ) {
-        add(x0, y0, z0, r, g, b, a)
-        add(x1, y1, z1, r, g, b, a)
-        add(x2, y2, z2, r, g, b, a)
+        vertex(x0, y0, z0, 0f, 0f, r, g, b, a)
+        vertex(x1, y1, z1, 0f, 0f, r, g, b, a)
+        vertex(x2, y2, z2, 0f, 0f, r, g, b, a)
     }
 
+    /** 균일한(UV 없는) 사각형. */
     fun quad(
         p0: FloatArray, p1: FloatArray, p2: FloatArray, p3: FloatArray,
         r: Float, g: Float, b: Float, a: Float,
@@ -264,24 +336,13 @@ class GlowBuilder(initialFloats: Int = 1024) {
         triangle(p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2], r, g, b, a)
     }
 
-    private fun add(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, a: Float) {
-        if (count + 7 > data.size) data = data.copyOf(data.size * 2)
-        data[count++] = x
-        data[count++] = y
-        data[count++] = z
-        data[count++] = r
-        data[count++] = g
-        data[count++] = b
-        data[count++] = a
-    }
-
     fun build(): FloatArray = data.copyOf(count)
 }
 
 /** 가산 혼합 정점 버퍼. */
 class GlowMesh(private val vertices: FloatArray) {
     private var vbo = 0
-    val vertexCount: Int = vertices.size / 7
+    val vertexCount: Int = vertices.size / GlowBuilder.FLOATS
 
     fun upload() {
         if (vbo == 0) {
@@ -303,18 +364,24 @@ class GlowMesh(private val vertices: FloatArray) {
     fun draw(program: GlProgram) {
         if (vbo == 0 || vertexCount == 0) return
         val aPos = program.attrib("aPos")
+        val aUv = program.attrib("aUv")
         val aColor = program.attrib("aColor")
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
         if (aPos >= 0) {
             GLES20.glEnableVertexAttribArray(aPos)
-            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 28, 0)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 0)
+        }
+        if (aUv >= 0) {
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 12)
         }
         if (aColor >= 0) {
             GLES20.glEnableVertexAttribArray(aColor)
-            GLES20.glVertexAttribPointer(aColor, 4, GLES20.GL_FLOAT, false, 28, 12)
+            GLES20.glVertexAttribPointer(aColor, 4, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 20)
         }
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
         if (aPos >= 0) GLES20.glDisableVertexAttribArray(aPos)
+        if (aUv >= 0) GLES20.glDisableVertexAttribArray(aUv)
         if (aColor >= 0) GLES20.glDisableVertexAttribArray(aColor)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
     }

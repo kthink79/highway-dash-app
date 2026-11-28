@@ -240,6 +240,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform1f(p.uniform("uFogStart"), env.fogStart)
         GLES20.glUniform1f(p.uniform("uFogEnd"), env.fogEnd)
         GLES20.glUniform3f(p.uniform("uLightDir"), env.light[0], env.light[1], env.light[2])
+        GLES20.glUniform3f(p.uniform("uSkyTop"), env.skyTop[0], env.skyTop[1], env.skyTop[2])
+        GLES20.glUniform3f(p.uniform("uSkyHorizon"), env.skyHorizon[0], env.skyHorizon[1], env.skyHorizon[2])
         GLES20.glUniform1f(p.uniform("uWet"), env.wet)
         GLES20.glUniform1f(p.uniform("uNight"), env.night)
 
@@ -341,54 +343,70 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             (playerX + rx * dx + fx * dz).toFloat(), y, (playerZ + rz * dx + fz * dz).toFloat(),
         )
 
-        // 헤드라이트 원뿔광(노면에 깔리는 두 개의 부채꼴)
+        // 헤드라이트 원뿔광(노면에 깔리는 부드러운 빛웅덩이)
         for (side in intArrayOf(-1, 1)) {
             val ox = side * (w / 2 - 0.32)
-            val nearL = wp(ox - 0.18, 0.10f, l / 2)
-            val nearR = wp(ox + 0.18, 0.10f, l / 2)
-            val farL = wp(ox - 1.55, 0.10f, l / 2 + 17.0)
-            val farR = wp(ox + 1.55, 0.10f, l / 2 + 17.0)
-            val warm = 1.0f
-            b.quad(nearL, farL, farR, nearR, warm, 0.94f, 0.72f, 0.20f)
-            // 공기 중 빛줄기
-            val a0 = wp(ox, 0.62f, l / 2)
-            val a1 = wp(ox - 1.4, 0.05f, l / 2 + 12.0)
-            val a2 = wp(ox + 1.4, 0.05f, l / 2 + 12.0)
-            b.triangle(a0[0], a0[1], a0[2], a1[0], a1[1], a1[2], a2[0], a2[1], a2[2], 1f, 0.95f, 0.8f, 0.12f)
+            val nearL = wp(ox - 0.22, 0.10f, l / 2 + 0.1)
+            val nearR = wp(ox + 0.22, 0.10f, l / 2 + 0.1)
+            val farL = wp(ox - 1.75, 0.10f, l / 2 + 18.0)
+            val farR = wp(ox + 1.75, 0.10f, l / 2 + 18.0)
+            // uv: 가까운 쪽이 중심(포), 먼 쪽이 |uv|=1 → 거리에 따라 부드럽게 사라진다.
+            b.quadUv(
+                nearL, farL, farR, nearR,
+                floatArrayOf(-0.30f, 0.02f), floatArrayOf(-1.0f, 1.0f),
+                floatArrayOf(1.0f, 1.0f), floatArrayOf(0.30f, 0.02f),
+                1f, 0.95f, 0.80f, 0.42f,
+            )
+            // 공기 중 빛줄기(끝으로 사라지는 원뿔)
+            val a0 = wp(ox, 0.60f, l / 2 + 0.05)
+            val a1 = wp(ox - 1.3, 0.10f, l / 2 + 11.0)
+            val a2 = wp(ox + 1.3, 0.10f, l / 2 + 11.0)
+            b.triangleUv(
+                a0, a1, a2,
+                floatArrayOf(0f, 0f), floatArrayOf(-1f, 1f), floatArrayOf(1f, 1f),
+                1f, 0.95f, 0.82f, 0.16f,
+            )
         }
 
         // 브레이크등 광
         if (st.braking) {
             for (side in intArrayOf(-1, 1)) {
                 val p = wp(side * (w / 2 - 0.32), 0.72f, -l / 2 - 0.1)
-                glowBillboard(b, p[0], p[1], p[2], 0.55f, 1f, 0.1f, 0.06f, 0.55f)
+                glowBillboard(b, p[0], p[1], p[2], 0.44f, 1f, 0.10f, 0.06f, 0.60f)
             }
         }
 
-        // 언더글로우 네온
+        // 언더글로우 네온: 차체 아래 부드러운 원형/타원형 빛
         if (paint.hasGlow) {
             val gc = paint.glowColor
-            val a = 0.5f
-            val p0 = wp(-w / 2 - 0.25, 0.06f, -l / 2 - 0.4)
-            val p1 = wp(w / 2 + 0.25, 0.06f, -l / 2 - 0.4)
-            val p2 = wp(w / 2 + 0.35, 0.06f, l / 2 + 0.4)
-            val p3 = wp(-w / 2 - 0.35, 0.06f, l / 2 + 0.4)
-            b.quad(p0, p1, p2, p3, gc.red, gc.green, gc.blue, a)
-            val halo = wp(0.0, 0.05f, 0.0)
-            glowBillboard(b, halo[0], halo[1], halo[2], 2.6f, gc.red, gc.green, gc.blue, 0.22f)
+            val p0 = wp(-w / 2 - 0.35, 0.06f, -l / 2 - 0.45)
+            val p1 = wp(w / 2 + 0.35, 0.06f, -l / 2 - 0.45)
+            val p2 = wp(w / 2 + 0.45, 0.06f, l / 2 + 0.45)
+            val p3 = wp(-w / 2 - 0.45, 0.06f, l / 2 + 0.45)
+            b.radialQuad(p0, p1, p2, p3, gc.red, gc.green, gc.blue, 0.62f)
+            val halo = wp(0.0, 0.10f, 0.0)
+            glowBillboard(b, halo[0], halo[1], halo[2], 1.9f, gc.red, gc.green, gc.blue, 0.24f)
         }
 
-        // 니트로 화염
+        // 니트로 화염(끝으로 사라지는 원뿔형 불꽃)
         if (st.nitroActive) {
             val flicker = 0.75f + 0.25f * sin(st.elapsed * 42.0).toFloat()
             for (side in intArrayOf(-1, 1)) {
                 val px = side * (w / 2 - 0.34)
                 val base = wp(px, 0.42f, -l / 2 - 0.05)
-                val t1 = wp(px * 0.8, 0.40f, -l / 2 - 1.9 * flicker)
-                val t2 = wp(px * 1.15, 0.52f, -l / 2 - 1.4 * flicker)
-                b.triangle(base[0], base[1], base[2], t1[0], t1[1], t1[2], t2[0], t2[1], t2[2], 0.35f, 0.70f, 1.0f, 0.75f)
-                val t3 = wp(px * 0.95, 0.44f, -l / 2 - 1.1 * flicker)
-                b.triangle(base[0], base[1], base[2], t3[0], t3[1], t3[2], t2[0], t2[1], t2[2], 1.0f, 0.65f, 0.2f, 0.65f)
+                val t1 = wp(px * 0.7, 0.40f, -l / 2 - (1.9 * flicker).toDouble())
+                val t2 = wp(px * 1.05, 0.55f, -l / 2 - (1.3 * flicker).toDouble())
+                b.triangleUv(
+                    base, t1, t2,
+                    floatArrayOf(0f, 0f), floatArrayOf(-0.9f, 1f), floatArrayOf(0.9f, 1f),
+                    0.40f, 0.72f, 1.0f, 0.85f,
+                )
+                val t3 = wp(px * 0.9, 0.44f, -l / 2 - (1.0 * flicker).toDouble())
+                b.triangleUv(
+                    base, t3, t2,
+                    floatArrayOf(0f, 0f), floatArrayOf(-0.7f, 1f), floatArrayOf(0.7f, 1f),
+                    1.0f, 0.68f, 0.22f, 0.75f,
+                )
             }
         }
 
@@ -409,7 +427,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             for (side in intArrayOf(-1, 1)) {
                 val bx = cx + crx * side * (halfW - 0.3) - cfx * halfL
                 val bz = cz + crz * side * (halfW - 0.3) - cfz * halfL
-                glowBillboard(b, bx.toFloat(), 0.75f, bz.toFloat(), 0.42f, 1f, 0.13f, 0.10f, if (v.braking) 0.8f else 0.4f)
+                glowBillboard(b, bx.toFloat(), 0.72f, bz.toFloat(), 0.30f, 1f, 0.13f, 0.10f, if (v.braking) 0.75f else 0.32f)
             }
         }
 
@@ -424,7 +442,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 ItemType.REPAIR -> Triple(0.3f, 1f, 0.5f)
                 ItemType.TURBO -> Triple(0.4f, 0.85f, 1f)
             }
-            glowBillboard(b, ix.toFloat(), 0.75f, iz.toFloat(), 0.75f, r, g, bl, 0.5f)
+            glowBillboard(b, ix.toFloat(), 0.75f, iz.toFloat(), 0.62f, r, g, bl, 0.45f)
         }
 
         val mesh = GlowMesh(b.build())
@@ -440,6 +458,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         mesh.release()
     }
 
+    /**
+     * 카메라를 정면으로 향하는 빌보드 빛무리. UV 를 (-1,-1)~(1,1) 로 줘서
+     * 프래그먼트 셰이더가 완전한 원형 빛으로 감쇠시킨다(사각형 경계 없음).
+     */
     private fun glowBillboard(
         b: GlowBuilder,
         x: Float, y: Float, z: Float,
@@ -447,17 +469,20 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         r: Float, g: Float, bl: Float,
         a: Float,
     ) {
-        // 월드 축에 정렬된 두 장(카메라 각도에 따라 한 장은 측면이 보인다)
-        b.quad(
-            floatArrayOf(x - size, y - size, z), floatArrayOf(x + size, y - size, z),
-            floatArrayOf(x + size, y + size, z), floatArrayOf(x - size, y + size, z),
-            r, g, bl, a,
-        )
-        b.quad(
-            floatArrayOf(x, y - size, z - size), floatArrayOf(x, y - size, z + size),
-            floatArrayOf(x, y + size, z + size), floatArrayOf(x, y + size, z - size),
-            r, g, bl, a * 0.9f,
-        )
+        val rx = cos(camYaw).toFloat()
+        val rz = (-sin(camYaw)).toFloat()
+        fun quad(sz: Float, alpha: Float) {
+            b.radialQuad(
+                floatArrayOf(x - rx * sz, y - sz, z - rz * sz),
+                floatArrayOf(x + rx * sz, y - sz, z + rz * sz),
+                floatArrayOf(x + rx * sz, y + sz, z + rz * sz),
+                floatArrayOf(x - rx * sz, y + sz, z - rz * sz),
+                r, g, bl, alpha,
+            )
+        }
+        // 심지 + 넓게 번지는 후광(bloom 느낌)
+        quad(size, a)
+        quad(size * 2.1f, a * 0.30f)
     }
 
     // ---------------------------------------------------------------- 파티클
@@ -526,12 +551,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                     val x = camX + cos(camYaw) * cos(ang) * rad + sin(camYaw) * (5.0 + fall)
                     val z = camZ - sin(camYaw) * cos(ang) * rad + cos(camYaw) * (5.0 + fall)
                     val y = (camY + 12.0 - fall * 0.55).toFloat()
-                    b.quad(
-                        floatArrayOf(x.toFloat() - 0.11f, y, z.toFloat()),
-                        floatArrayOf(x.toFloat() + 0.11f, y, z.toFloat()),
-                        floatArrayOf(x.toFloat() + 0.11f, y + 0.11f, z.toFloat()),
-                        floatArrayOf(x.toFloat() - 0.11f, y + 0.11f, z.toFloat()),
-                        0.92f, 0.96f, 1f, 0.55f,
+                    b.radialQuad(
+                        floatArrayOf(x.toFloat() - 0.15f, y - 0.15f, z.toFloat()),
+                        floatArrayOf(x.toFloat() + 0.15f, y - 0.15f, z.toFloat()),
+                        floatArrayOf(x.toFloat() + 0.15f, y + 0.15f, z.toFloat()),
+                        floatArrayOf(x.toFloat() - 0.15f, y + 0.15f, z.toFloat()),
+                        0.92f, 0.96f, 1f, 0.85f,
                     )
                     any = true
                 }

@@ -15,6 +15,8 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
 import com.highwaydash.app.game.CurveDir
 import com.highwaydash.app.game.MapPoint
@@ -227,57 +229,79 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
         )
     }
 
-    // ---- 하단 정보 띠
-    val stripTop = mapBottom
-    drawRect(
-        Color(0xFF0A1018).copy(alpha = 0.96f),
-        Offset(0f, stripTop),
-        Size(w, h - stripTop),
-    )
-    val zone = track.scenery.zoneAt(sim.s)
-    drawSmallText(
-        textMeasurer,
-        "${zone.kind.icon} ${zone.kind.label}",
-        x = w * 0.05f,
-        y = stripTop + (h - stripTop) * 0.16f,
-        sizeSp = (h * 0.028f).coerceIn(7f, 9.5f),
-        color = Color(0xFFB7C6D6),
-        bold = false,
-    )
-    val nextLabel = track.scenery.nextLabel(sim.s, 1500.0)
-    val hint = nextLabel?.text ?: "${(sim.remaining / 1000.0).let { "%.1f".format(it) }}km"
-    drawSmallText(
-        textMeasurer,
-        "▶ $hint",
-        x = w * 0.05f,
-        y = stripTop + (h - stripTop) * 0.52f,
-        sizeSp = (h * 0.030f).coerceIn(7.5f, 10f),
-        color = Color(0xFFE7EFF8),
-        bold = true,
-    )
-    // 남은 거리
-    drawSmallText(
-        textMeasurer,
-        "${"%.1f".format(sim.remaining / 1000.0)}km",
-        x = w * 0.52f,
-        y = stripTop + (h - stripTop) * 0.52f,
-        sizeSp = (h * 0.030f).coerceIn(7.5f, 10f),
-        color = Color(0xFF9FB3C8),
-        bold = false,
-    )
-    // 축척 막대
+    // ---- 축척 막대 (지도 영역 안쪽, 하단 띠와 분리)
     val scaleM = 100f
-    val scalePx = (scaleM * ppm).coerceAtMost(w * 0.30f)
-    val sy = h - max(3f, h * 0.035f)
-    drawLine(Color(0xFF5A6B7D), Offset(w * 0.05f, sy), Offset(w * 0.05f + scalePx, sy), max(1f, h * 0.008f))
+    val scalePx = (scaleM * ppm).coerceAtMost(w * 0.34f)
+    val sy = mapBottom - max(5f, h * 0.055f)
+    drawLine(Color(0xAA6B7C8E), Offset(w * 0.05f, sy), Offset(w * 0.05f + scalePx, sy), max(1f, h * 0.008f))
+    drawLine(Color(0xAA6B7C8E), Offset(w * 0.05f, sy - h * 0.014f), Offset(w * 0.05f, sy), max(1f, h * 0.008f))
+    drawLine(Color(0xAA6B7C8E), Offset(w * 0.05f + scalePx, sy - h * 0.014f), Offset(w * 0.05f + scalePx, sy), max(1f, h * 0.008f))
     drawSmallText(
         textMeasurer, "100m",
         x = w * 0.05f + scalePx + 3f,
-        y = sy - h * 0.030f,
-        sizeSp = (h * 0.024f).coerceIn(6f, 8f),
+        y = sy - h * 0.048f,
+        sizeSp = (h * 0.022f).coerceIn(5.5f, 7.5f),
         color = Color(0xFF7B8B9D),
         bold = false,
     )
+
+    // ---- 하단 정보 띠 — 1행(지형 · 남은 거리) / 2행(다음 안내)로 나눠 겹침을 없앤다.
+    val stripTop = mapBottom
+    val stripH = (h - stripTop).coerceAtLeast(8f)
+    drawRect(
+        Color(0xFF0A1018).copy(alpha = 0.96f),
+        Offset(0f, stripTop),
+        Size(w, stripH),
+    )
+    drawLine(Color(0xFF243244), Offset(0f, stripTop), Offset(w, stripTop), max(1f, w * 0.005f))
+
+    val zInfo = track.scenery.zoneAt(sim.s)
+    val rowTop = stripTop + stripH * 0.10f
+    val rowBottom = stripTop + stripH * 0.46f
+    val smallSp = (h * 0.026f).coerceIn(6.5f, 9f)
+    drawSmallText(
+        textMeasurer,
+        "${zInfo.kind.icon} ${zInfo.kind.label}",
+        x = w * 0.05f,
+        y = rowTop,
+        sizeSp = smallSp,
+        color = Color(0xFFB7C6D6),
+        bold = false,
+        maxWidth = w * 0.55f,
+    )
+    drawSmallText(
+        textMeasurer,
+        "${"%.1f".format(sim.remaining / 1000.0)}km",
+        x = w * 0.95f,
+        y = rowTop,
+        sizeSp = smallSp,
+        color = Color(0xFF9FB3C8),
+        bold = false,
+        alignEnd = true,
+    )
+    val nextLabel = track.scenery.nextLabel(sim.s, 1500.0)
+    if (nextLabel != null) {
+        drawSmallText(
+            textMeasurer,
+            "▶ ${nextLabel.text}",
+            x = w * 0.05f,
+            y = rowBottom,
+            sizeSp = (h * 0.030f).coerceIn(7f, 10f),
+            color = Color(0xFFE7EFF8),
+            bold = true,
+            maxWidth = w * 0.90f,
+        )
+    } else {
+        drawSmallText(
+            textMeasurer,
+            "▶ 직선",
+            x = w * 0.05f,
+            y = rowBottom,
+            sizeSp = (h * 0.030f).coerceIn(7f, 10f),
+            color = Color(0xFFB7C6D6),
+            bold = true,
+        )
+    }
 
     // 테두리
     drawRoundRect(
@@ -297,14 +321,21 @@ private fun DrawScope.drawSmallText(
     sizeSp: Float,
     color: Color,
     bold: Boolean,
+    alignEnd: Boolean = false,
+    maxWidth: Float = 1_000_000f,
 ) {
     val layout = textMeasurer.measure(
-        AnnotatedString(text),
+        text = AnnotatedString(text),
         style = TextStyle(
             color = color,
             fontSize = sizeSp.sp,
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
         ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        constraints = Constraints(maxWidth = maxWidth.toInt().coerceIn(1, 1_000_000)),
     )
-    drawText(layout, topLeft = Offset(x, min(y, size.height - layout.size.height.toFloat() - 1f)))
+    val dx = if (alignEnd) x - layout.size.width else x
+    val dy = min(y, size.height - layout.size.height - 1f).coerceAtLeast(0f)
+    drawText(layout, topLeft = Offset(dx, dy))
 }
