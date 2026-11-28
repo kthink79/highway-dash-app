@@ -304,7 +304,9 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private fun rebuildScene(t: Track) {
         sceneDirty = false
         val old = scene
-        scene = SceneBuilder.build(t, t.scenery)
+        // 정적 장면은 build() 만으로는 GPU 버퍼가 없어 아무것도 그려지지 않는다.
+        // 반드시 upload() 까지 호출해 도로·경치·정적 빛무리를 VBO 에 올린다.
+        scene = SceneBuilder.build(t, t.scenery).also { it.upload() }
         old?.release()
         playerMesh?.release()
         playerMesh = buildPlayerMesh()

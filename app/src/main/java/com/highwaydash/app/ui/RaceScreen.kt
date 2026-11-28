@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +38,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -244,71 +244,95 @@ fun RaceScreen(
         }
 
         // ---------------- 상단 HUD
+        // 왼쪽 속도 | 가운데 룸미러 | 오른쪽 경과·일시정지 를 같은 Row 의 세 칸으로 나눠,
+        // 룸미러가 속도·날씨·차선 텍스트를 절대 덮지 않게 한다(가중치로 폭이 서로 침범하지 않는다).
+        // 날씨·차선 배지는 룸미러 아래 줄로 내려 룸미러와의 세로 겹침도 없앤다.
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column {
+            // 화면이 좁은 기기(≈320dp)에서는 룸미러와 속도 글자를 함께 줄여 세 칸이 넘치지 않게 한다.
+            val hudW = LocalConfiguration.current.screenWidthDp
+            val compact = hudW < 350
+            val mirrorW = if (compact) 112.dp else 138.dp
+            val mirrorH = if (compact) 38.dp else 44.dp
+            val speedSp = if (compact) 30 else 36
+            Row(verticalAlignment = Alignment.Top) {
+                // ---- 왼쪽: 속도
+                Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             "${sim.speedKmh.roundToInt()}",
                             color = Hd.Text,
-                            fontSize = 40.sp,
+                            fontSize = speedSp.sp,
                             fontWeight = FontWeight.Black,
+                            maxLines = 1,
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("km/h", color = Hd.Muted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        InfoChip(text = "${weather.icon} ${weather.label}", color = Hd.Cyan)
-                        InfoChip(
-                            text = "${sim.lanesNow.roundToInt()}차선",
-                            color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
-                        )
+                        Text("km/h", color = Hd.Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 7.dp))
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                Column(horizontalAlignment = Alignment.End) {
+                // ---- 가운데: 후방 룸미러
+                Box(
+                    Modifier
+                        .width(mirrorW)
+                        .height(mirrorH)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Hd.Stroke.copy(alpha = 0.8f), RoundedCornerShape(10.dp)),
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        frame
+                        drawRearView(sim, sim.elapsed, hudTick, paint)
+                    }
+                }
+                // ---- 오른쪽: 경과 + 일시정지
+                Column(
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End,
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(formatTime(sim.totalTime), color = Hd.Text, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                            Text(formatTime(sim.totalTime), color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1)
                             Text("경과", color = Hd.Muted, fontSize = 9.sp)
                         }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(7.dp))
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Hd.Surface.copy(alpha = 0.75f))
-                                .border(1.dp, Hd.Stroke, RoundedCornerShape(13.dp))
+                                .border(1.dp, Hd.Stroke, RoundedCornerShape(12.dp))
                                 .pointerInput(Unit) { detectTapGestures { paused = !paused } },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(if (paused) "▶" else "❚❚", color = Hd.Text, fontSize = 15.sp)
+                            Text(if (paused) "▶" else "❚❚", color = Hd.Text, fontSize = 14.sp)
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Canvas(Modifier.width(118.dp).height(150.dp)) {
-                        hudTick
-                        drawNavMap(sim, textMeasurer, hudTick)
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            // ---- 날씨·차선 배지 (룸미러 아래 줄, 왼쪽 정렬)
+            Spacer(Modifier.height(7.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                InfoChip(text = "${weather.icon} ${weather.label}", color = Hd.Cyan)
+                InfoChip(
+                    text = "${sim.lanesNow.roundToInt()}차선",
+                    color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             ProgressBar(sim.progress, sim.remaining, course)
         }
 
-        // ---------------- 상단 중앙 후방 룸미러
+        // ---------------- 우상단 내비 미니맵 (상단 HUD 아래, 룸미러와 세로로 분리)
         Box(
             Modifier
-                .align(Alignment.TopCenter)
-                .offset(x = (-30).dp, y = 84.dp),
+                .align(Alignment.TopEnd)
+                .padding(top = 136.dp, end = 12.dp),
         ) {
-            Canvas(Modifier.width(150.dp).height(48.dp)) {
-                frame
-                drawRearView(sim, sim.elapsed, hudTick, paint)
+            Canvas(Modifier.width(112.dp).height(142.dp)) {
+                hudTick
+                drawNavMap(sim, textMeasurer, hudTick)
             }
         }
 
@@ -316,7 +340,7 @@ fun RaceScreen(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 150.dp),
+                .padding(top = 140.dp, end = 126.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val nextLane = sim.track.laneTransitionNear(sim.s, 260.0)

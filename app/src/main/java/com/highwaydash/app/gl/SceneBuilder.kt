@@ -43,6 +43,13 @@ object SceneBuilder {
         val scenery: GlMesh,
         val glows: GlowMesh,
     ) {
+        /** 정적 메시를 GPU 버퍼로 올린다. upload() 를 건너뛰면 vbo 가 0 이라 아무것도 그려지지 않는다. */
+        fun upload() {
+            road.upload()
+            scenery.upload()
+            glows.upload()
+        }
+
         fun release() {
             road.release()
             scenery.release()

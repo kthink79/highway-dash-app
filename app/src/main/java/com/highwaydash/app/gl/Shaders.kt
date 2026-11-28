@@ -24,13 +24,16 @@ object Shaders {
         varying vec3 vWorld;
         varying float vDist;
         void main() {
+            // uMVP 는 이미 vp * uModel 이므로 정점 위치에는 한 번만 곱한다.
             vec4 wp = uModel * vec4(aPos, 1.0);
             vWorld = wp.xyz;
-            vNormal = normalize(mat3(uModel) * aNormal);
+            // GLSL ES 1.00 에는 mat3(mat4) 변환이 없으므로 모델 회전을 직접 적용한다
+            // (모델 행렬은 이동·회전만 쓰므로 정규화만으로 법선이 유지된다).
+            vNormal = normalize((uModel * vec4(aNormal, 0.0)).xyz);
             vColor = aColor;
             vFlag = aFlag;
             vDist = length(wp.xyz - uCamera);
-            gl_Position = uMVP * wp;
+            gl_Position = uMVP * vec4(aPos, 1.0);
         }
     """
 
