@@ -20,7 +20,7 @@ data class Input(
 
 enum class RaceStatus { RUNNING, TOWING, FINISHED }
 
-enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW, LANE, ASSIST }
+enum class EventKind { NONE, NEAR_MISS, COLLISION, COIN, REPAIR, TURBO, WALL, TOW, LANE, ASSIST, HAZARD }
 
 enum class TrafficKind(
     val label: String,
@@ -93,6 +93,13 @@ class RaceSim(
     tuning: Tuning = Tuning.STOCK,
     /** v0.4.0: 차고에서 장착한 타이어. 그립·조향·가속에 반영된다. */
     val tire: TireType = TireType.ALL_SEASON,
+    /** v0.5.0: 주행 궤적을 표본으로 모을지(타임 어택 고스트 저장용). */
+    private val collectGhost: Boolean = false,
+    /**
+     * v0.5.0: 돌발 기상·야간 구간 계획. null 이면 코스 ID 로 자동 생성한다.
+     * 테스트에서 특정 구간을 고정해 검증할 때 직접 넣는다.
+     */
+    hazardPlan: List<Hazard>? = null,
 ) {
     companion object {
         /** 곡선에서 버틸 수 있는 횡가속(아케이드 값). v = sqrt(GRIP*R). */
@@ -114,6 +121,12 @@ class RaceSim(
         /** FSD 가 앞차와 유지하려는 간격(m). */
         const val FSD_MIN_GAP = 12.0
 
+        // ---- v0.5.0 돌발 기상·야간 터널
+        /** 어두운 구간에서 헤드라이트를 켜지 않았을 때의 시야 배율. */
+        const val DARK_VISIBILITY = 0.35
+        /** 시야가 나쁠 때(헤드라이트 없음) 낼 수 있는 최고 속도의 비율. */
+        const val LOW_VIS_SPEED_CAP = 0.62
+
         // ---- v0.4.0 자석
         const val MAGNET_RANGE_S = 18.0
         const val MAGNET_RANGE_LAT = 6.0
@@ -123,6 +136,47 @@ class RaceSim(
 
     private val rnd = Random(seed)
     private var windPhase = rnd.nextDouble() * 2 * PI
+
+    /**
+     * v0.5.0: 코스에 미리 계획된 돌발 기상·야간 터널. 코스 ID 로 결정되므로 같은 코스는 늘 같은 자리다.
+     */
+    val hazards: List<Hazard> = hazardPlan ?: Hazards.forTrack(track.id, track.length, weather)
+
+    /** 지금 달리는 구간에 걸린 돌발 이벤트(없으면 null). */
+    val hazardNow: Hazard? get() = Hazards.at(hazards, s)
+
+    /** 지금 이벤트를 반영한 실제 날씨(대기 효과·노면에 쓴다). */
+    val weatherNow: WeatherType get() = hazardNow?.kind?.weather ?: weather
+
+    /** 지금이 밤/터널처럼 어두운 구간인지. */
+    val nightNow: Boolean get() = hazardNow?.kind?.night == true
+
+    /** 헤드라이트 상태. 어두운 구간에 들어가면 자동으로 켜지고 HUD 버튼으로 끌 수 있다. */
+    var headlightsOn: Boolean = true
+        private set
+
+    /** 지금 유효 시야(1.0 = 맑음). 어두운 구간에서 헤드라이트를 끄면 크게 떨어진다. */
+    val visibilityNow: Double
+        get() {
+            val base = weatherNow.visibility
+            if (!nightNow) return base * (hazardNow?.kind?.visibilityMul ?: 1.0)
+            return if (headlightsOn) base * 0.92 else DARK_VISIBILITY
+        }
+
+    /** 어두운 구간에서 헤드라이트를 켜고 끈다. */
+    fun toggleHeadlights() {
+        headlightsOn = !headlightsOn
+        event(
+            EventKind.HAZARD,
+            if (headlightsOn) "💡 헤드라이트 켬 · 시야 회복" else "💡 헤드라이트 끔 · 시야 급감",
+        )
+    }
+
+    // ---- v0.5.0 타임 어택 고스트용 주행 궤적
+    val trajectory = ArrayList<GhostSample>()
+    private var lastGhostT = -1.0
+    private var hazardAnnounced = -1
+    private var darkWarnCooldown = 0.0
 
     /** 튜닝이 적용된 실제 차량 성능. UI·결과도 이 값을 쓴다. */
     val tuning: Tuning = tuning
@@ -141,14 +195,17 @@ class RaceSim(
      */
     val effectiveGrip: Double
         get() {
+            val w = weatherNow
+            // v0.5.0: 돌발 폭우·눈보라는 노면을 더 나쁘게 만든다. 스노우 타이어가 작동 중이면 패널티가 없다.
+            val hazardPenalty = if (snowTireActive) 1.0 else (hazardNow?.kind?.gripMul ?: 1.0)
             val surface = if (snowTireActive) {
-                TireMath.pickupGrip(weather)
+                TireMath.pickupGrip(w)
             } else {
-                TireMath.weatherGrip(tire, weather)
+                TireMath.weatherGrip(tire, w) * hazardPenalty
             }
             return surface * car.handling * car.grip *
-                (1.0 + driver.gripBonusFor(weather)) *
-                TireMath.handlingMul(tire, weather)
+                (1.0 + driver.gripBonusFor(w)) *
+                TireMath.handlingMul(tire, w)
         }
 
     var status: RaceStatus = RaceStatus.RUNNING
@@ -306,6 +363,7 @@ class RaceSim(
             fsdLaneCooldown = 0.0
         }
         val grip = effectiveGrip
+        updateHazardAwareness(dt)
 
         // ---- v0.4.0 자율주행(FSD): 수동 핸들이 아니면 목표 차선을 다시 고른다.
         val fsdAuto = fsdTimer > 0.0 && abs(input.steer) <= FSD_MANUAL_STEER
@@ -325,8 +383,10 @@ class RaceSim(
         if (fsdAuto) {
             assistCap = min(assistCap, min(recommendedSpeedForAhead(200.0), fsdSpeedLimit(grip)))
         }
+        // v0.5.0: 헤드라이트 없이 어두운 구간을 달리면 앞이 보이지 않아 속도를 낼 수 없다.
+        if (visibilityNow < 0.5) assistCap = min(assistCap, car.topSpeedMps * LOW_VIS_SPEED_CAP)
         val tractionFactor = 0.72 + 0.28 * grip
-        var accel = car.accel * TireMath.accelMul(tire, weather) * tractionFactor *
+        var accel = car.accel * TireMath.accelMul(tire, weatherNow) * tractionFactor *
             (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
         if (nitroActive) accel += 7.8 * car.nitroBoost
         if (input.brake > 0.0) accel -= 11.5 * grip * input.brake
@@ -358,8 +418,8 @@ class RaceSim(
         }
 
         // ---- 측풍
-        windNow = if (weather.windAccel > 0.0) {
-            weather.windAccel * sin(2 * PI * (elapsed / 4.6 + windPhase))
+        windNow = if (weatherNow.windAccel > 0.0) {
+            weatherNow.windAccel * sin(2 * PI * (elapsed / 4.6 + windPhase))
         } else 0.0
         lateralVel += windNow * dt
 
@@ -406,10 +466,45 @@ class RaceSim(
             if (comboTimeout <= 0.0) combo = 0
         }
 
+        // ---- v0.5.0 타임 어택 고스트: 일정 간격으로 궤적을 남긴다.
+        if (collectGhost && GhostRecorder.shouldSample(lastGhostT, elapsed)) {
+            lastGhostT = elapsed
+            trajectory.add(GhostSample(elapsed, s, lateral))
+        }
+
         if (s >= track.length) {
             s = track.length
             status = RaceStatus.FINISHED
             event(EventKind.NONE, "결승선 통과")
+        }
+    }
+
+    // ------------------------------------------------------------------ 돌발 기상
+
+    /** 돌발 구간 진입을 알리고, 어두운 구간에서 헤드라이트를 켜며, 시야 경고를 낸다. */
+    private fun updateHazardAwareness(dt: Double) {
+        darkWarnCooldown = max(0.0, darkWarnCooldown - dt)
+        val h = hazardNow
+        if (h == null) {
+            hazardAnnounced = -1
+            // 구간을 벗어나면 헤드라이트는 자동으로 돌아온다.
+            if (!headlightsOn) headlightsOn = true
+            return
+        }
+        val key = (h.startS * 10).toInt()
+        if (hazardAnnounced != key) {
+            hazardAnnounced = key
+            if (h.kind.night) headlightsOn = true
+            val extra = when (h.kind) {
+                HazardKind.STORM -> if (snowTireActive) " · ❄ 스노우 타이어가 버텨 줍니다" else ""
+                HazardKind.BLIZZARD -> if (snowTireActive) " · ❄ 스노우 타이어 접지 유지" else " · ❄ 스노우 타이어를 챙기세요"
+                HazardKind.NIGHT_TUNNEL -> " · 💡 헤드라이트 자동 점등"
+            }
+            event(EventKind.HAZARD, "${h.kind.icon} ${h.kind.label} ${(h.lengthM / 1000.0).coerceAtLeast(0.1).let { "%.1f".format(java.util.Locale.US, it) }}km$extra")
+        }
+        if (visibilityNow < 0.5 && darkWarnCooldown <= 0.0) {
+            darkWarnCooldown = 3.5
+            event(EventKind.HAZARD, "💡 헤드라이트를 켜세요 · 앞이 보이지 않습니다")
         }
     }
 
@@ -625,7 +720,7 @@ class RaceSim(
             val lat = lateralOfLane(lane.toDouble(), itemCursor)
             val roll = rnd.nextInt(100)
             // 눈·비·강풍에서는 그립을 되살려 주는 스노우 타이어가 조금 더 자주 나온다.
-            val snowBand = if (weather == WeatherType.CLEAR) 41 else 45
+            val snowBand = if (weatherNow == WeatherType.CLEAR) 41 else 45
             when {
                 roll < 8 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.REPAIR))
                 roll < 16 -> items.add(RoadItem(nextId++, itemCursor, lat, ItemType.TURBO))

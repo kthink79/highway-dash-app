@@ -14,6 +14,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.highwaydash.app.core.NumFmt
 import com.highwaydash.app.game.BodyStyle
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.RaceSim
@@ -58,9 +59,12 @@ fun DrawScope.drawRaceScene(
     sim: RaceSim,
     t: Double,
     textMeasurer: TextMeasurer,
+    /** v0.5.0: 타임 어택 고스트 차량의 진행 거리(없으면 그리지 않는다). */
+    ghostS: Double? = null,
+    ghostLateral: Double = 0.0,
 ) {
     val track = sim.track
-    val pal = paletteFor(sim.weather)
+    val pal = paletteFor(sim.weatherNow)
     val cam = RaceCamera(size.width, size.height, track.width)
     val view = RoadView(sim, cam)
     val rand = Random((t * 7).toInt())
@@ -305,7 +309,7 @@ fun DrawScope.drawRaceScene(
         }
 
         // ---- 교통 차량 (먼 것부터)
-        val wet = sim.weather == WeatherType.RAIN
+        val wet = sim.weatherNow == WeatherType.RAIN
         for (car in sim.traffic.sortedByDescending { it.s }) {
             val (centerLat, z) = rel(car.s)
             // 차체 앞부분이 아직 시야 안이면 그린다(중심 거리로 잘라 긴 화물차가 사라지지 않게).
@@ -332,6 +336,26 @@ fun DrawScope.drawRaceScene(
                 // (예전에는 후방 차가 내 차 위치에 겹쳐 그려져 '스쳐 지나가는' 것처럼 보였다)
                 clipZ = cam.back,
             )
+        }
+
+        // ---- v0.5.0 타임 어택 고스트 차량(반투명 시안)
+        if (ghostS != null) {
+            val (centerLatG, zG) = rel(ghostS)
+            if (zG + 2.4 >= NEAR_CLIP_Z && zG <= 620.0) {
+                drawVehicle(
+                    cam = cam,
+                    lat = centerLatG + ghostLateral,
+                    z = zG,
+                    length = 4.6,
+                    width = 1.9,
+                    body = Color(0x7A22D3EE),
+                    roof = Color(0x7A67E8F9),
+                    blinker = false,
+                    isPlayer = false,
+                    invuln = 0.0,
+                    clipZ = cam.back,
+                )
+            }
         }
 
         // ---- 플레이어 차량
@@ -415,7 +439,7 @@ private fun DrawScope.drawSigns(sim: RaceSim, cam: RaceCamera, textMeasurer: Tex
             style = Stroke(width = max(1f, 0.07f * s)),
         )
         val remainKm = ((track.length - ss) / 1000.0).coerceAtLeast(0.0)
-        val text = if (remainKm >= 0.1) "${track.toName} ${"%.1f".format(remainKm)}km" else "${track.toName} 진출"
+        val text = if (remainKm >= 0.1) "${track.toName} ${NumFmt.fixed(remainKm, 1)}km" else "${track.toName} 진출"
         // 폰트 크기를 0.5sp 단위로 양자화해 매 프레임 재측정 비용을 줄인다.
         val sizeSp = ((max(7f, 0.55f * s) * 2f).toInt() / 2f)
         val layout = textMeasurer.measure(

@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.highwaydash.app.game.CurveDir
 import com.highwaydash.app.game.MapPoint
 import com.highwaydash.app.game.NavProjection
+import com.highwaydash.app.core.NumFmt
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.TrafficKind
 import com.highwaydash.app.route.SceneryKind
@@ -305,7 +306,7 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
     )
     drawSmallText(
         textMeasurer,
-        "${"%.1f".format(sim.remaining / 1000.0)}km",
+        NumFmt.fixed(sim.remaining / 1000.0, 1) + "km",
         x = w * 0.95f,
         y = rowTop,
         sizeSp = smallSp,

@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.Log
 import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.Garage
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceStatus
@@ -34,6 +35,12 @@ data class TrafficSnapshot(
 data class ItemSnapshot(val s: Double, val lateral: Double, val type: ItemType)
 
 /** 한 프레임의 렌더 상태. 불변 객체로 넘겨 GL 스레드와 경합하지 않는다. */
+data class GhostSnapshot(
+    val s: Double,
+    val lateral: Double,
+    val carId: String,
+)
+
 data class GlFrameState(
     val s: Double = 0.0,
     val lateral: Double = 0.0,
@@ -48,6 +55,12 @@ data class GlFrameState(
     val shake: Double = 0.0,
     val curveLoad: Double = 0.0,
     val status: RaceStatus = RaceStatus.RUNNING,
+    /** v0.5.0: 타임 어택 베스트 런 고스트 위치(없으면 null). */
+    val ghost: GhostSnapshot? = null,
+    /** v0.5.0: 야간 터널 구간인지. */
+    val night: Boolean = false,
+    /** v0.5.0: 헤드라이트 상태(야간 터널에서 끄면 앞이 보이지 않는다). */
+    val headlights: Boolean = true,
 )
 
 /**
@@ -90,6 +103,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private var sky: SkyMesh? = null
     private var scene: SceneBuilder.Scene? = null
     private var playerMesh: GlMesh? = null
+    private var ghostMesh: GlMesh? = null
+    private var ghostCarId: String? = null
     private var trafficMeshes: Map<TrafficKind, List<GlMesh>> = emptyMap()
     private var groundMesh: GlMesh? = null
 
@@ -218,7 +233,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         }
 
         val st = state
-        val env = Environment.of(st.weather)
+        val env = environmentFor(st)
         GLES20.glClearColor(env.fog[0], env.fog[1], env.fog[2], 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
@@ -286,6 +301,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform3f(p.uniform("uSkyHorizon"), env.skyHorizon[0], env.skyHorizon[1], env.skyHorizon[2])
         GLES20.glUniform1f(p.uniform("uWet"), env.wet)
         GLES20.glUniform1f(p.uniform("uNight"), env.night)
+        // v0.5.0: 일반 차체는 불투명, 고스트만 반투명으로 그린다.
+        GLES20.glUniform1f(p.uniform("uAlpha"), 1f)
 
         // ---- 지면 (카메라 따라 이동하는 큰 판)
         identity(model)
@@ -326,6 +343,9 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
         playerMesh?.draw(p)
 
+        // ---- v0.5.0 타임 어택 고스트 차량(반투명 3D)
+        drawGhost(p, t, st)
+
         // ---- 정적 빛무리(가로등·네온·항공등)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
@@ -345,6 +365,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
 
     private companion object {
         const val TAG = "HighwayGlRenderer"
+
+        /** 고스트 차체에 쓰는 바디 컬러 인덱스(시그널 블루 계열) — 알파와 함께 반투명으로 보인다. */
+        const val GHOST_BODY_INDEX = 2
+
+        /** 고스트 차량 투명도. */
+        const val GHOST_ALPHA = 0.38f
     }
 
     // ---------------------------------------------------------------- 장면 재구성
@@ -358,12 +384,80 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         old?.release()
         playerMesh?.release()
         playerMesh = buildPlayerMesh()
+        ghostMesh?.release()
+        ghostMesh = null
+        ghostCarId = null
         playerDirty = false
     }
 
     private fun buildPlayerMesh(): GlMesh? {
         val c = car ?: return null
         return VehicleBuilder.buildPlayer(c, paint).also { it.upload() }
+    }
+
+    /**
+     * v0.5.0: 고스트 차량 메시. 베스트 런의 차량 모델을 반투명 시안으로 만들어 둔다.
+     * 셰이더 uAlpha 로 투명도를 주므로 별도 프로그램이 필요 없다.
+     */
+    private fun ghostMeshFor(carId: String): GlMesh? {
+        if (ghostMesh != null && ghostCarId == carId) return ghostMesh
+        ghostMesh?.release()
+        ghostMesh = null
+        ghostCarId = carId
+        return try {
+            val spec = Garage.byId(carId)
+            val ghostPaint = PaintSpec(bodyIndex = GHOST_BODY_INDEX, glowIndex = 0)
+            VehicleBuilder.buildPlayer(spec, ghostPaint).also { it.upload() }.also { ghostMesh = it }
+        } catch (t: Throwable) {
+            Log.e(TAG, "고스트 메시 생성 실패", t)
+            null
+        }
+    }
+
+    private fun drawGhost(p: GlProgram, t: Track, st: GlFrameState) {
+        val g = st.ghost ?: return
+        if (g.s < st.s - 160.0 || g.s > st.s + 900.0) return
+        val mesh = ghostMeshFor(g.carId) ?: return
+        val pose = t.poseAt(g.s)
+        val x = ViewRig.worldX(pose, g.lateral)
+        val z = ViewRig.worldZ(pose, g.lateral)
+        carModel(model, x, 0.0, z, pose.heading)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glUniform1f(p.uniform("uAlpha"), GHOST_ALPHA)
+        mesh.draw(p)
+        GLES20.glUniform1f(p.uniform("uAlpha"), 1f)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+    }
+
+    /**
+     * v0.5.0: 야간 터널 구간은 하늘·조명을 더 어둡게 하고 시야를 좁힌다.
+     * 헤드라이트가 꺼져 있으면 시야가 한층 더 답답해진다.
+     */
+    private fun environmentFor(st: GlFrameState): Environment {
+        val base = Environment.of(st.weather)
+        if (!st.night) return base
+        val dim = if (st.headlights) 0.55f else 0.28f
+        fun mul(a: FloatArray, k: Float): FloatArray = FloatArray(a.size) { a[it] * k }
+        return Environment(
+            skyTop = mul(base.skyTop, 0.22f),
+            skyHorizon = mul(base.skyHorizon, 0.26f),
+            fog = mul(base.fog, dim),
+            sun = mul(base.sun, 0.04f),
+            light = base.light,
+            sunScreenX = base.sunScreenX,
+            sunScreenY = base.sunScreenY,
+            night = 1.0f,
+            wet = base.wet,
+            fogStart = if (st.headlights) 70f else 26f,
+            fogEnd = if (st.headlights) base.fogEnd * 0.55f else base.fogEnd * 0.26f,
+            precip = base.precip,
+        )
     }
 
     // ---------------------------------------------------------------- 동적 빛
@@ -390,7 +484,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         )
 
         // 헤드라이트 원뿔광(노면에 깔리는 부드러운 빛웅덩이)
-        for (side in intArrayOf(-1, 1)) {
+        if (st.headlights) {
+            for (side in intArrayOf(-1, 1)) {
             val ox = side * (w / 2 - 0.32)
             val nearL = wp(ox - 0.22, 0.10f, l / 2 + 0.1)
             val nearR = wp(ox + 0.22, 0.10f, l / 2 + 0.1)
@@ -412,6 +507,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 floatArrayOf(0f, 0f), floatArrayOf(-1f, 1f), floatArrayOf(1f, 1f),
                 1f, 0.95f, 0.82f, 0.16f,
             )
+            }
         }
 
         // 브레이크등 광

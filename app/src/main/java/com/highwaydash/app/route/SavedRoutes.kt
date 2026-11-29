@@ -1,5 +1,6 @@
 package com.highwaydash.app.route
 
+import com.highwaydash.app.core.NumFmt
 import kotlin.math.abs
 
 /**
@@ -32,10 +33,10 @@ data class SavedRoute(
         get() = "${fromLat.round5()},${fromLon.round5()}->${toLat.round5()},${toLon.round5()}"
 
     val distanceLabel: String
-        get() = if (distanceMeters >= 100.0) "%.1fkm".format(distanceMeters / 1000.0) else ""
+        get() = if (distanceMeters >= 100.0) NumFmt.fixed(distanceMeters / 1000.0, 1) + "km" else ""
 }
 
-private fun Double.round5(): String = "%.5f".format(this)
+private fun Double.round5(): String = NumFmt.fixed(this, 5)
 
 /**
  * 저장 목록을 다루는 순수 로직(안드로이드에 의존하지 않아 JVM 테스트로 검증한다).
@@ -153,5 +154,5 @@ object SavedRouteCodec {
 
     private fun clean(s: String): String = s.replace('\n', ' ').replace(SEP, ' ').trim()
 
-    private fun fmt(v: Double): String = if (v.isFinite()) "%.5f".format(v) else "0"
+    private fun fmt(v: Double): String = if (v.isFinite()) NumFmt.fixed(v, 5) else "0"
 }

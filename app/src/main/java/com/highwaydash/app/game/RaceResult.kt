@@ -1,5 +1,6 @@
 package com.highwaydash.app.game
 
+import com.highwaydash.app.core.NumFmt
 import com.highwaydash.app.route.Track
 import kotlin.math.abs
 import kotlin.math.max
@@ -37,6 +38,12 @@ data class RaceResult(
     val driverName: String = "",
     val tuningSummary: String = "",
     val laneSummary: String = "",
+    /** v0.5.0: 고스트(베스트 런)와의 결승 시간 차이(초). 양수면 고스트보다 느리다. */
+    val ghostDelta: Double? = null,
+    /** v0.5.0: 코스에 나타난 돌발 기상·야간 구간 요약("⛈ 돌발 폭우 · 🌃 야간 터널"). */
+    val hazardSummary: String = "",
+    /** v0.5.0: 일일 챌린지 기록이면 그 날짜 키("2026-11-29"), 일반 주행이면 null. */
+    val dailyKey: String? = null,
 )
 
 object ResultCalculator {
@@ -81,7 +88,12 @@ object ResultCalculator {
         return max(0, (base * (if (traffic == TrafficLevel.RUSH) 1.6 else 1.0)).toInt())
     }
 
-    fun from(sim: RaceSim, recordedAt: Long = System.currentTimeMillis()): RaceResult {
+    fun from(
+        sim: RaceSim,
+        recordedAt: Long = System.currentTimeMillis(),
+        ghostDelta: Double? = null,
+        dailyKey: String? = null,
+    ): RaceResult {
         val track = sim.track
         val par = parSeconds(track, sim.car, sim.weather)
         val time = sim.totalTime
@@ -123,13 +135,11 @@ object ResultCalculator {
             driverName = sim.driver.name,
             tuningSummary = sim.tuning.summary,
             laneSummary = track.laneRangeLabel,
+            ghostDelta = ghostDelta,
+            hazardSummary = sim.hazards.joinToString(" · ") { "${it.kind.icon} ${it.kind.label}" },
+            dailyKey = dailyKey,
         )
     }
 }
 
-fun formatTime(seconds: Double): String {
-    val total = seconds.coerceAtLeast(0.0)
-    val m = (total / 60).toInt()
-    val s = (total % 60)
-    return if (m > 0) "%d:%04.1f".format(m, s) else "%.1f초".format(s)
-}
+fun formatTime(seconds: Double): String = NumFmt.clock(seconds)

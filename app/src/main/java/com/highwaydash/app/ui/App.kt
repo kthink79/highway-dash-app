@@ -1,5 +1,6 @@
 package com.highwaydash.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -51,10 +54,15 @@ import androidx.compose.ui.unit.sp
 import com.highwaydash.app.game.CarPalette
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.Decal
+import com.highwaydash.app.game.DailyChallenge
+import com.highwaydash.app.game.DailyChallenges
+import com.highwaydash.app.game.DailyRecord
 import com.highwaydash.app.game.DriverRoster
 import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.Garage
 import com.highwaydash.app.game.GarageState
+import com.highwaydash.app.game.GhostRun
+import com.highwaydash.app.game.Hazards
 import com.highwaydash.app.game.ItemShop
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
@@ -79,12 +87,14 @@ import com.highwaydash.app.route.SavedRoute
 import com.highwaydash.app.route.SavedRoutes
 import com.highwaydash.app.route.Track
 import com.highwaydash.app.ui.theme.Hd
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.highwaydash.app.core.NumFmt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-private enum class Screen { HOME, PREP, RACE, RESULT, DRIVER, GARAGE }
+import java.time.LocalDate
 
 private enum class SearchTarget { FROM, TO }
 
@@ -118,11 +128,24 @@ fun HighwayDashApp() {
     var savedFlash by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<SavedRoute?>(null) }
 
+    // ---- v0.5.0: 타임 어택 고스트 · 일일 챌린지 · 뒤로가기 일시정지
+    var timeAttack by remember { mutableStateOf(true) }
+    var racePauseSignal by remember { mutableStateOf(0) }
+    var dailyChallenge by remember { mutableStateOf(DailyChallenges.today()) }
+    var dailyKey by remember { mutableStateOf<String?>(null) }
+    var dailyRecords by remember { mutableStateOf(store.dailyRecords()) }
+
     val driver: DriverSpec = DriverRoster.byId(garage.driverId)
     val tuning: Tuning = garage.tuningFor(car.id)
     val paint: PaintSpec = garage.paintFor(car.id)
 
-    fun loadCourses() {
+    // 날짜가 바뀌었거나 앱으로 돌아왔을 때 오늘의 챌린지를 새로 계산한다.
+    fun refreshDaily() {
+        dailyChallenge = DailyChallenges.today()
+        dailyRecords = store.dailyRecords()
+    }
+
+    fun loadCourses(onReady: (() -> Unit)? = null) {
         loading = true
         error = null
         courseSet = null
@@ -135,9 +158,49 @@ fun HighwayDashApp() {
             if (set != null) {
                 courseSet = set
                 selectedId = set.courses.firstOrNull()?.id
+                onReady?.invoke()
             }
             loading = false
         }
+    }
+
+    /** 일반 구간을 고르면 일일 챌린지 모드에서 벗어난다. */
+    fun leaveDaily() {
+        dailyKey = null
+    }
+
+    val overlayOpen = searchTarget != null || showRecords || deleteTarget != null
+
+    // ---- v0.5.0 시스템 뒤로가기: 주행 중에는 일시정지 메뉴, 그 밖에는 홈으로.
+    BackHandler(enabled = screen != Screen.HOME || overlayOpen) {
+        when (BackRules.decide(screen, overlayOpen)) {
+            BackAction.DISMISS_OVERLAY -> when {
+                deleteTarget != null -> deleteTarget = null
+                searchTarget != null -> searchTarget = null
+                showRecords -> showRecords = false
+                else -> Unit
+            }
+            BackAction.PAUSE_RACE -> racePauseSignal++
+            BackAction.GO_HOME -> {
+                showRecords = false
+                searchTarget = null
+                deleteTarget = null
+                screen = Screen.HOME
+            }
+        }
+    }
+
+    // ---- v0.5.0 앱이 백그라운드로 가면(ON_STOP) 주행을 자동으로 멈춘다.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, screen) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && screen == Screen.RACE) {
+                racePauseSignal++
+            }
+            if (event == Lifecycle.Event.ON_RESUME) refreshDaily()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val selectedTrack: Track? = courseSet?.courses?.firstOrNull { it.id == selectedId }
@@ -158,10 +221,12 @@ fun HighwayDashApp() {
                     from = to
                     to = f
                     courseSet = null
+                    leaveDaily()
                 },
                 onQuickRoute = { a, b ->
                     from = a
                     to = b
+                    leaveDaily()
                     loadCourses()
                 },
                 savedRoutes = savedRoutes,
@@ -178,14 +243,43 @@ fun HighwayDashApp() {
                     from = r.from
                     to = r.to
                     courseSet = null
+                    leaveDaily()
                     loadCourses()
                 },
                 onDeleteSaved = { r -> deleteTarget = r },
-                onFind = { loadCourses() },
+                onFind = {
+                    leaveDaily()
+                    loadCourses()
+                },
                 onSelectCourse = { selectedId = it.id },
                 onStart = { if (selectedTrack != null) screen = Screen.PREP },
                 onShowRecords = { showRecords = true },
                 totalRuns = store.totalRuns(),
+                // ---- v0.5.0 일일 챌린지
+                daily = dailyChallenge,
+                dailyBest = dailyRecords.firstOrNull { it.dateKey == dailyChallenge.dateKey },
+                dailyStreak = store.dailyStreak(LocalDate.now().toEpochDay()),
+                dailyLoading = loading,
+                onDailyStart = {
+                    val target = dailyChallenge
+                    from = target.from
+                    to = target.to
+                    car = Garage.byId(target.carId)
+                    store.saveLastCar(car.id)
+                    weather = target.weather
+                    traffic = target.traffic
+                    dailyKey = target.dateKey
+                    loadCourses {
+                        val courses = courseSet?.courses.orEmpty()
+                        if (courses.isEmpty()) {
+                            dailyKey = null
+                            error = "오늘의 챌린지 코스를 만들지 못했습니다. 잠시 후 다시 시도해 주세요."
+                        } else {
+                            selectedId = courses.getOrNull(target.courseIndex)?.id ?: courses.first().id
+                            screen = Screen.PREP
+                        }
+                    }
+                },
             )
 
             Screen.PREP -> {
@@ -204,6 +298,10 @@ fun HighwayDashApp() {
                         paint = paint,
                         coins = garage.coins,
                         tire = garage.tireFor(car.id),
+                        bestGhost = store.bestGhost(track.id),
+                        timeAttack = timeAttack && dailyKey == null,
+                        onTimeAttack = { timeAttack = it },
+                        daily = dailyChallenge.takeIf { dailyKey != null },
                         onCar = {
                             car = it
                             store.saveLastCar(it.id)
@@ -212,7 +310,10 @@ fun HighwayDashApp() {
                         onTraffic = { traffic = it },
                         onDriver = { screen = Screen.DRIVER },
                         onGarage = { screen = Screen.GARAGE },
-                        onBack = { screen = Screen.HOME },
+                        onBack = {
+                            leaveDaily()
+                            screen = Screen.HOME
+                        },
                         onStart = {
                             runKey++
                             screen = Screen.RACE
@@ -226,6 +327,10 @@ fun HighwayDashApp() {
                 if (track == null) {
                     MissingCourse { screen = Screen.HOME }
                 } else {
+                    // 이번 주행의 고스트는 시작 시점의 최고 기록으로 고정한다(주행 중에 바뀌지 않게).
+                    val ghostRun = remember(runKey, timeAttack, dailyKey, track.id) {
+                        if (timeAttack && dailyKey == null) store.bestGhost(track.id) else null
+                    }
                     RaceScreen(
                         course = track,
                         car = car,
@@ -243,9 +348,17 @@ fun HighwayDashApp() {
                                 store.saveGarage(it)
                             }
                         },
-                        onFinish = { r ->
+                        // v0.5.0: 타임 어택이면 코스 베스트 런을 고스트로 함께 달린다.
+                        ghost = ghostRun,
+                        dailyKey = dailyKey,
+                        pauseSignal = racePauseSignal,
+                        onFinish = { r, ghostRun ->
                             result = r
-                            newRecord = store.save(r)
+                            newRecord = store.save(r, ghostRun)
+                            if (r.dailyKey != null) {
+                                store.saveDaily(r)
+                                dailyRecords = store.dailyRecords()
+                            }
                             val (updated, reward) = store.awardRun(r)
                             garage = updated
                             lastReward = reward
@@ -267,12 +380,16 @@ fun HighwayDashApp() {
                         best = store.best(r.trackId),
                         driver = driver,
                         reward = lastReward,
+                        dailyBest = r.dailyKey?.let { key -> dailyRecords.firstOrNull { it.dateKey == key } },
                         onRetry = {
                             runKey++
                             screen = Screen.RACE
                         },
                         onGarage = { screen = Screen.GARAGE },
-                        onHome = { screen = Screen.HOME },
+                        onHome = {
+                            leaveDaily()
+                            screen = Screen.HOME
+                        },
                     )
                 }
             }
@@ -330,6 +447,7 @@ fun HighwayDashApp() {
         if (showRecords) {
             RecordsOverlay(
                 records = store.all(),
+                daily = dailyRecords,
                 onDismiss = { showRecords = false },
             )
         }
@@ -450,6 +568,11 @@ private fun HomeScreen(
     onSelectCourse: (Track) -> Unit,
     onStart: () -> Unit,
     onShowRecords: () -> Unit,
+    daily: DailyChallenge,
+    dailyBest: DailyRecord?,
+    dailyStreak: Int,
+    dailyLoading: Boolean,
+    onDailyStart: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -471,7 +594,7 @@ private fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
                     Text(
-                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.4.0",
+                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.5.0",
                         fontSize = 12.sp,
                         color = Hd.Muted,
                     )
@@ -612,6 +735,70 @@ private fun HomeScreen(
                 if (savedMessage != null) {
                     Spacer(Modifier.height(6.dp))
                     Text(savedMessage, color = Hd.Green, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // ---- v0.5.0 오늘의 챌린지: 날짜로 고정된 코스·차량·날씨·교통
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF1A1030), Color(0xFF0B1620))))
+                    .border(1.dp, Hd.Violet.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("🗓 오늘의 챌린지", color = Hd.Violet, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    Spacer(Modifier.weight(1f))
+                    InfoChip(
+                        text = daily.dateKey.substringAfter('-', daily.dateKey),
+                        color = Hd.Muted,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(daily.routeLabel, color = Hd.Text, fontSize = 19.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "${daily.courseLabel} · ${daily.carName} · ${daily.conditionLabel}",
+                    color = Hd.Muted,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                if (dailyBest != null) {
+                    Text(
+                        "내 기록 ${formatTime(dailyBest.timeSeconds)} · ${dailyBest.grade}등급" +
+                            (if (dailyStreak > 1) " · ${dailyStreak}일 연속" else ""),
+                        color = Hd.Amber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Text(
+                        "아직 오늘 기록이 없습니다 · 하루에 한 번, 같은 조건으로 겨루는 코스입니다",
+                        color = Hd.Muted,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (dailyLoading) Brush.horizontalGradient(listOf(Hd.Surface2, Hd.Surface2))
+                            else Brush.horizontalGradient(listOf(Hd.Violet, Hd.Cyan))
+                        )
+                        .then(if (dailyLoading) Modifier else Modifier.clickable { onDailyStart() }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (dailyLoading) "코스 준비 중…" else "오늘의 챌린지 도전",
+                        color = if (dailyLoading) Hd.Muted else Color(0xFF06111A),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                    )
                 }
             }
         }
@@ -776,16 +963,14 @@ private fun CourseCard(track: Track, selected: Boolean, onClick: () -> Unit) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "%.1fkm · 예상 %s · 최소회전 %.0fm".format(
-                    track.length / 1000.0,
-                    formatTime(par),
-                    track.difficulty.minRadiusM,
-                ),
+                NumFmt.fixed(track.length / 1000.0, 1) + "km · 예상 " + formatTime(par) +
+                    " · 최소회전 " + NumFmt.int(track.difficulty.minRadiusM) + "m",
                 color = Hd.Muted,
                 fontSize = 12.sp,
             )
             Text(
-                "곡선 ${track.difficulty.turnPerKmDeg.roundToInt()}°/km · 평균 제한 %.0fkm/h".format(track.meanSpeedKmh),
+                "곡선 ${track.difficulty.turnPerKmDeg.roundToInt()}°/km · 평균 제한 " +
+                    NumFmt.int(track.meanSpeedKmh) + "km/h",
                 color = Hd.Muted,
                 fontSize = 11.sp,
             )
@@ -818,6 +1003,10 @@ private fun PrepScreen(
     paint: PaintSpec,
     coins: Int,
     tire: TireType,
+    bestGhost: GhostRun?,
+    timeAttack: Boolean,
+    onTimeAttack: (Boolean) -> Unit,
+    daily: DailyChallenge?,
     onCar: (CarSpec) -> Unit,
     onWeather: (WeatherType) -> Unit,
     onTraffic: (TrafficLevel) -> Unit,
@@ -844,10 +1033,100 @@ private fun PrepScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            StatPill("거리", "%.1fkm".format(track.length / 1000), Hd.Cyan)
+            StatPill("거리", NumFmt.fixed(track.length / 1000.0, 1) + "km", Hd.Cyan)
             StatPill("차선", track.laneRangeLabel, Hd.Text)
             StatPill("도로", track.roadClass.label, Hd.Violet)
             StatPill("최고기록", best?.let { formatTime(it.timeSeconds) } ?: "—", Hd.Amber)
+        }
+
+        // ---- v0.5.0 일일 챌린지 고정 조건 안내
+        if (daily != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF1A1030))
+                    .border(1.dp, Hd.Violet.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+            ) {
+                Text("🗓 일일 챌린지 · ${daily.dateKey}", color = Hd.Violet, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${daily.courseLabel} · ${car.name} · ${daily.conditionLabel} · 교통 ${traffic.label}",
+                    color = Hd.Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "오늘의 조건은 고정입니다 (차량·날씨·교통 변경 불가). 기록은 날짜별로 따로 남습니다.",
+                    color = Hd.Muted,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+
+        // ---- v0.5.0 타임 어택 · 베스트 런 고스트
+        if (daily == null) {
+            val hazardPreview = Hazards.forTrack(track.id, track.length, weather)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (timeAttack && bestGhost != null) Hd.Surface2 else Hd.Surface)
+                    .border(
+                        1.dp,
+                        if (timeAttack && bestGhost != null) Hd.Cyan.copy(alpha = 0.7f) else Hd.Stroke,
+                        RoundedCornerShape(18.dp),
+                    )
+                    .clickable(enabled = bestGhost != null) { onTimeAttack(!timeAttack) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("👻 타임 어택 · 베스트 런 고스트", color = Hd.Text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (bestGhost != null) {
+                            "${formatTime(bestGhost.timeSeconds)} · ${bestGhost.carName} 고스트와 함께 달립니다"
+                        } else {
+                            "이 코스 기록을 세우면 다음 주행부터 내 고스트가 함께 달립니다"
+                        },
+                        color = Hd.Muted,
+                        fontSize = 11.sp,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (bestGhost == null) Hd.Surface2
+                            else if (timeAttack) Hd.Cyan.copy(alpha = 0.22f) else Hd.Surface
+                        )
+                        .border(
+                            1.dp,
+                            if (timeAttack && bestGhost != null) Hd.Cyan else Hd.Stroke,
+                            RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        if (bestGhost == null) "없음" else if (timeAttack) "켜짐" else "꺼짐",
+                        color = if (bestGhost == null) Hd.Muted else if (timeAttack) Hd.Cyan else Hd.Muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
+            }
+            if (hazardPreview.isNotEmpty()) {
+                Text(
+                    "돌발 구간: " + hazardPreview.joinToString("  ") {
+                        "${it.kind.icon} ${it.kind.label} ${(it.startS / 1000.0).let { km -> NumFmt.fixed(km, 1) }}km"
+                    },
+                    color = Hd.Amber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
 
         // 02 드라이버 · 차고
@@ -909,6 +1188,7 @@ private fun PrepScreen(
             }
         }
 
+        if (daily == null) {
         Text("03  차량 선택", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         for (row in Garage.cars.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -945,9 +1225,10 @@ private fun PrepScreen(
                 }
             }
         }
+        } // if (daily == null) 차량·날씨·교통 선택 영역
 
         Spacer(Modifier.height(4.dp))
-        PrimaryButton("출발  ▶", onStart, color = Hd.Green)
+        PrimaryButton(if (daily != null) "챌린지 출발  ▶" else "출발  ▶", onStart, color = Hd.Green)
         Text(
             "좌우 터치·드래그로 조향 · 아래 버튼으로 제동/니트로 · 곡선에서는 미리 감속",
             color = Hd.Muted,
@@ -1015,6 +1296,7 @@ private fun ResultScreen(
     best: RaceRecord?,
     driver: DriverSpec,
     reward: Int,
+    dailyBest: DailyRecord?,
     onRetry: () -> Unit,
     onGarage: () -> Unit,
     onHome: () -> Unit,
@@ -1057,13 +1339,29 @@ private fun ResultScreen(
             Spacer(Modifier.height(10.dp))
             InfoChip("🏅 코스 신기록", Hd.Amber, filled = true)
         }
+        if (result.dailyKey != null) {
+            Spacer(Modifier.height(10.dp))
+            InfoChip("🗓 일일 챌린지 ${result.dailyKey}", Hd.Violet, filled = true)
+        }
         Spacer(Modifier.height(20.dp))
         Text(formatTime(result.timeSeconds), color = Hd.Text, fontSize = 44.sp, fontWeight = FontWeight.Black)
         Text(
-            "기준 ${formatTime(result.parSeconds)} · 페널티 +${"%.0f".format(result.penaltySeconds)}초",
+            "기준 ${formatTime(result.parSeconds)} · 페널티 +${NumFmt.int(result.penaltySeconds)}초",
             color = Hd.Muted,
             fontSize = 12.sp,
         )
+        // v0.5.0 타임 어택: 고스트와의 결승 차이
+        val ghostDelta = result.ghostDelta
+        if (ghostDelta != null) {
+            Spacer(Modifier.height(8.dp))
+            val ahead = ghostDelta < 0.0
+            InfoChip(
+                text = if (ahead) "👻 고스트보다 ${NumFmt.fixed(-ghostDelta, 1)}초 빠름"
+                else "👻 고스트보다 ${NumFmt.fixed(ghostDelta, 1)}초 느림",
+                color = if (ahead) Hd.Green else Hd.Red,
+                filled = true,
+            )
+        }
         Spacer(Modifier.height(16.dp))
 
         Column(
@@ -1074,20 +1372,26 @@ private fun ResultScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ResultRow("평균 속도", "%.0f km/h".format(result.avgSpeedKmh))
-            ResultRow("최고 속도", "%.0f km/h".format(result.topSpeedKmh))
+            ResultRow("평균 속도", NumFmt.int(result.avgSpeedKmh) + " km/h")
+            ResultRow("최고 속도", NumFmt.int(result.topSpeedKmh) + " km/h")
             ResultRow("아슬아슬 추월", "${result.nearMisses}회 (최대 콤보 ${result.bestCombo})", Hd.Cyan)
             ResultRow("충돌", "${result.collisions}회", if (result.collisions > 5) Hd.Red else Hd.Text)
             ResultRow("코인", "${result.coins}개", Hd.Amber)
             ResultRow("긴급 견인", "${result.tows}회", if (result.tows > 0) Hd.Red else Hd.Text)
             ResultRow("점수", "${result.score}", Hd.Violet)
             ResultRow("차선 구성", result.laneSummary, Hd.Cyan)
+            if (result.hazardSummary.isNotBlank()) {
+                ResultRow("돌발 구간", result.hazardSummary, Hd.Amber)
+            }
             ResultRow("획득 코인", "+${result.coins} CR", Hd.Amber)
             if (reward > 0) {
                 ResultRow("주행 보상", "+$reward CR", Hd.Amber)
             }
             if (best != null) {
                 ResultRow("코스 최고 기록", formatTime(best.timeSeconds), Hd.Amber)
+            }
+            if (dailyBest != null) {
+                ResultRow("오늘의 챌린지 기록", formatTime(dailyBest.timeSeconds), Hd.Violet)
             }
         }
 
@@ -1225,7 +1529,7 @@ private fun PlaceResultRow(place: Place, onClick: () -> Unit) {
 // --------------------------------------------------------------------- 기록
 
 @Composable
-private fun RecordsOverlay(records: List<RaceRecord>, onDismiss: () -> Unit) {
+private fun RecordsOverlay(records: List<RaceRecord>, daily: List<DailyRecord>, onDismiss: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color(0xEE050A12))) {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1233,11 +1537,12 @@ private fun RecordsOverlay(records: List<RaceRecord>, onDismiss: () -> Unit) {
                 GhostButton("닫기", onDismiss)
             }
             Spacer(Modifier.height(12.dp))
-            if (records.isEmpty()) {
-                Text("아직 기록이 없습니다. 첫 주행을 완주해 보세요.", color = Hd.Muted, fontSize = 14.sp)
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(records) { r ->
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (daily.isNotEmpty()) {
+                    item {
+                        Text("🗓 일일 챌린지 기록", color = Hd.Violet, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    }
+                    items(daily) { d ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1247,13 +1552,45 @@ private fun RecordsOverlay(records: List<RaceRecord>, onDismiss: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text("${r.fromName} → ${r.toName}", color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text("${r.trackLabel} · ${r.carName}", color = Hd.Muted, fontSize = 11.sp)
+                                Text(d.dateKey, color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("${d.routeLabel} · ${d.carName}", color = Hd.Muted, fontSize = 11.sp)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(formatTime(r.timeSeconds), color = Hd.Amber, fontSize = 17.sp, fontWeight = FontWeight.Black)
-                                Text("${r.grade} · 추월 ${r.nearMisses}", color = Hd.Muted, fontSize = 11.sp)
+                                Text(formatTime(d.timeSeconds), color = Hd.Violet, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                                Text("${d.grade} · ${d.attempts}회 도전", color = Hd.Muted, fontSize = 11.sp)
                             }
+                        }
+                    }
+                    item { Spacer(Modifier.height(4.dp)) }
+                }
+                item {
+                    Text("🏁 코스 최고 기록", color = Hd.Amber, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
+                if (records.isEmpty()) {
+                    item {
+                        Text("아직 기록이 없습니다. 첫 주행을 완주해 보세요.", color = Hd.Muted, fontSize = 14.sp)
+                    }
+                }
+                items(records) { r ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Hd.Surface)
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${r.fromName} → ${r.toName}", color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${r.trackLabel} · ${r.carName}" + (if (r.hasGhost) " · 👻 고스트" else ""),
+                                color = Hd.Muted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(formatTime(r.timeSeconds), color = Hd.Amber, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                            Text("${r.grade} · 추월 ${r.nearMisses}", color = Hd.Muted, fontSize = 11.sp)
                         }
                     }
                 }
@@ -1484,9 +1821,9 @@ private fun GarageScreen(
                 Column(Modifier.weight(1f)) {
                     Text(selectedCar.name, color = Hd.Text, fontSize = 17.sp, fontWeight = FontWeight.Black)
                     Text(
-                        "최고 ${tunedCar.topSpeedKmh}km/h · 가속 %.1f · 조향 %.2f · 내구 %.2f".format(
-                            tunedCar.accel, tunedCar.handling, tunedCar.durability,
-                        ),
+                        "최고 ${tunedCar.topSpeedKmh}km/h · 가속 " + NumFmt.fixed(tunedCar.accel, 1) +
+                            " · 조향 " + NumFmt.fixed(tunedCar.handling, 2) +
+                            " · 내구 " + NumFmt.fixed(tunedCar.durability, 2),
                         color = Hd.Muted,
                         fontSize = 10.sp,
                     )

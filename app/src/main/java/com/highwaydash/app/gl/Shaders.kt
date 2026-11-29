@@ -48,6 +48,8 @@ object Shaders {
         uniform vec3 uSkyHorizon;
         uniform float uWet;
         uniform float uNight;
+        // v0.5.0: 반투명 고스트 차량용 알파(보통 차체는 1.0).
+        uniform float uAlpha;
         varying vec3 vNormal;
         varying vec3 vColor;
         varying float vFlag;
@@ -138,7 +140,7 @@ object Shaders {
             float fog = clamp((vDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
             fog = fog * fog;
             vec3 col = mix(lit, uFogColor, fog);
-            gl_FragColor = vec4(col, 1.0);
+            gl_FragColor = vec4(col, uAlpha);
         }
     """
 

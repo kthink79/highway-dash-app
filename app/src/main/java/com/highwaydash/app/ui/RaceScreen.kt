@@ -51,6 +51,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.DriverSpec
 import com.highwaydash.app.game.EventKind
+import com.highwaydash.app.game.GhostRecorder
+import com.highwaydash.app.game.GhostRun
 import com.highwaydash.app.game.Input
 import com.highwaydash.app.game.ItemShop
 import com.highwaydash.app.game.ItemType
@@ -62,7 +64,9 @@ import com.highwaydash.app.game.TrafficLevel
 import com.highwaydash.app.game.TireType
 import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.WeatherType
+import com.highwaydash.app.core.NumFmt
 import com.highwaydash.app.game.formatTime
+import com.highwaydash.app.gl.GhostSnapshot
 import com.highwaydash.app.gl.GlFrameState
 import com.highwaydash.app.gl.HighwayGlView
 import com.highwaydash.app.gl.ItemSnapshot
@@ -93,13 +97,21 @@ fun RaceScreen(
     stock: Map<ItemType, Int> = emptyMap(),
     /** 아이템 1개 사용 요청(재고 −1 저장은 호출한 쪽이 한다). */
     onUseItem: (ItemType) -> Unit = {},
-    onFinish: (com.highwaydash.app.game.RaceResult) -> Unit,
+    /** v0.5.0: 타임 어택 베스트 런 고스트(있으면 함께 달린다). */
+    ghost: GhostRun? = null,
+    /** v0.5.0: 일일 챌린지 날짜 키(결과에 남긴다). */
+    dailyKey: String? = null,
+    /** v0.5.0: 뒤로가기·백그라운드 전환에서 올라오는 일시정지 신호(값이 바뀌면 멈춘다). */
+    pauseSignal: Int = 0,
+    onFinish: (com.highwaydash.app.game.RaceResult, GhostRun?) -> Unit,
     onExit: () -> Unit,
 ) {
     val sim = remember(runKey) {
         RaceSim(
             course, car, weather, traffic,
             seed = System.nanoTime(), driver = driver, tuning = tuning, tire = tire,
+            // v0.5.0: 이번 주행 궤적을 모아 최고 기록이면 고스트로 저장한다.
+            collectGhost = true,
         )
     }
     val textMeasurer = rememberTextMeasurer()
@@ -125,6 +137,16 @@ fun RaceScreen(
     var nitroHold by remember { mutableStateOf(false) }
     val appliedPaint = remember { arrayOfNulls<PaintSpec>(1) }
 
+    // ---- v0.5.0 뒤로가기·앱 백그라운드 → 주행을 닫지 않고 일시정지 메뉴로
+    // (이미 지나간 신호로 새 주행이 시작하자마자 멈추지 않도록, 이번 주행의 마지막 신호를 기억한다)
+    var handledPauseSignal by remember(runKey) { mutableIntStateOf(pauseSignal) }
+    LaunchedEffect(pauseSignal) {
+        if (pauseSignal != handledPauseSignal) {
+            handledPauseSignal = pauseSignal
+            if (!finished) paused = true
+        }
+    }
+
     LaunchedEffect(runKey) {
         var last = 0L
         while (true) {
@@ -138,6 +160,8 @@ fun RaceScreen(
                     sim.step(dt, Input(steer = steer, brake = brakeHold, nitro = nitroHold))
                 }
                 frame++
+                // v0.5.0 고스트(베스트 런) 위치: 지난 최고 기록의 시간대별 위치를 그대로 따라간다.
+                val ghostPose = ghost?.poseAt(sim.elapsed)
                 // OpenGL 렌더러에 이번 프레임 상태를 넘긴다(불변 스냅샷).
                 glView?.pushState(
                     GlFrameState(
@@ -148,7 +172,8 @@ fun RaceScreen(
                         nitroActive = sim.nitroActive,
                         braking = brakeHold > 0.15 || sim.speed < 2.0,
                         elapsed = sim.elapsed,
-                        weather = weather,
+                        // 돌발 폭우·눈보라·야간 터널이 걸린 구간은 그 날씨로 그린다.
+                        weather = sim.weatherNow,
                         traffic = sim.traffic.map {
                             TrafficSnapshot(it.s, it.laneF, it.kind, it.colorSeed, it.speed < 6.0)
                         },
@@ -156,6 +181,9 @@ fun RaceScreen(
                         shake = sim.shake,
                         curveLoad = sim.curveLoad(),
                         status = sim.status,
+                        ghost = ghostPose?.let { GhostSnapshot(it.s, it.lateral, ghost.carId) },
+                        night = sim.nightNow,
+                        headlights = sim.headlightsOn,
                     )
                 )
                 if (sim.status == RaceStatus.FINISHED) finished = true
@@ -167,7 +195,19 @@ fun RaceScreen(
     LaunchedEffect(finished) {
         if (finished) {
             delay(1700)
-            onFinish(ResultCalculator.from(sim))
+            val result = ResultCalculator.from(
+                sim,
+                ghostDelta = ghost?.finishDelta(sim.totalTime),
+                dailyKey = dailyKey,
+            )
+            val run = GhostRecorder.of(
+                trackId = course.id,
+                carId = sim.car.id,
+                carName = sim.car.name,
+                timeSeconds = sim.totalTime,
+                samples = sim.trajectory,
+            )
+            onFinish(result, run)
         }
     }
 
@@ -203,7 +243,12 @@ fun RaceScreen(
             // GL을 쓸 수 없는 기기: 기존 Compose 캔버스 렌더러로 그대로 플레이
             Canvas(Modifier.fillMaxSize().background(Hd.Bg)) {
                 frame
-                drawRaceScene(sim, sim.elapsed, textMeasurer)
+                val ghostPose = ghost?.poseAt(sim.elapsed)
+                drawRaceScene(
+                    sim, sim.elapsed, textMeasurer,
+                    ghostS = ghostPose?.s,
+                    ghostLateral = ghostPose?.lateral ?: 0.0,
+                )
             }
         }
 
@@ -347,12 +392,61 @@ fun RaceScreen(
             }
             // ---- 날씨·차선 배지 (룸미러 아래 줄, 왼쪽 정렬)
             Spacer(Modifier.height(7.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoChip(text = "${weather.icon} ${weather.label}", color = Hd.Cyan)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                InfoChip(text = "${sim.weatherNow.icon} ${sim.weatherNow.label}", color = Hd.Cyan)
                 InfoChip(
                     text = "${sim.lanesNow.roundToInt()}차선",
                     color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
                 )
+                // v0.5.0: 야간 터널에서는 헤드라이트를 직접 켜고 끌 수 있다(끄면 시야 급감).
+                if (sim.nightNow) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (sim.headlightsOn) Hd.Amber.copy(alpha = 0.25f) else Hd.Surface2)
+                            .border(
+                                1.dp,
+                                if (sim.headlightsOn) Hd.Amber else Hd.Stroke,
+                                RoundedCornerShape(50),
+                            )
+                            .pointerInput(sim.headlightsOn) { detectTapGestures { sim.toggleHeadlights() } }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            if (sim.headlightsOn) "💡 헤드라이트 ON" else "💡 OFF",
+                            color = if (sim.headlightsOn) Hd.Amber else Hd.Muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
+            }
+            // ---- v0.5.0 돌발 구간·고스트 차이
+            val hazardNow = sim.hazardNow
+            val ghostDelta = ghost?.deltaAt(sim.elapsed, sim.s)
+            if (hazardNow != null || ghostDelta != null) {
+                Spacer(Modifier.height(5.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (hazardNow != null) {
+                        InfoChip(
+                            text = "${hazardNow.kind.icon} ${hazardNow.kind.label} " +
+                                NumFmt.int(hazardNow.remaining(sim.s)) + "m",
+                            color = Hd.Amber,
+                            filled = true,
+                        )
+                    }
+                    if (ghostDelta != null) {
+                        InfoChip(
+                            text = if (ghostDelta <= 0.0) {
+                                "👻 ${NumFmt.fixed(-ghostDelta, 1)}초 앞섬"
+                            } else {
+                                "👻 ${NumFmt.fixed(ghostDelta, 1)}초 뒤짐"
+                            },
+                            color = if (ghostDelta <= 0.0) Hd.Green else Hd.Red,
+                            filled = true,
+                        )
+                    }
+                }
             }
             // ---- v0.4.0 보조 기능 활성 배지(반자율·FSD·스노우타이어·자석)
             // 날씨·차선 줄과 따로 한 줄을 써서 좌상단 속도·룸미러·미니맵과 겹치지 않는다.
@@ -425,6 +519,7 @@ fun RaceScreen(
                     EventKind.TURBO -> Hd.Cyan
                     EventKind.LANE -> Hd.Amber
                     EventKind.ASSIST -> Hd.Violet
+                    EventKind.HAZARD -> Hd.Amber
                     EventKind.NONE -> Hd.Text
                 }
                 Text(
@@ -779,7 +874,8 @@ private fun ProgressBar(progress: Double, remaining: Double, course: Track) {
             Text(course.fromName, color = Hd.Muted, fontSize = 10.sp)
             Spacer(Modifier.weight(1f))
             Text(
-                "남은 ${"%.1f".format(remaining / 1000.0)}km / 총 ${"%.1f".format(course.length / 1000.0)}km",
+                "남은 " + NumFmt.fixed(remaining / 1000.0, 1) + "km / 총 " +
+                    NumFmt.fixed(course.length / 1000.0, 1) + "km",
                 color = Hd.Text,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
