@@ -175,7 +175,8 @@ fun RaceScreen(
                         // 돌발 폭우·눈보라·야간 터널이 걸린 구간은 그 날씨로 그린다.
                         weather = sim.weatherNow,
                         traffic = sim.traffic.map {
-                            TrafficSnapshot(it.s, it.laneF, it.kind, it.colorSeed, it.speed < 6.0)
+                            // v0.6.0: 실제 감속 중인 차는 후미등(제동등)을 밝힌다
+                            TrafficSnapshot(it.s, it.laneF, it.kind, it.colorSeed, it.braking)
                         },
                         items = sim.items.map { ItemSnapshot(it.s, it.lateral, it.type) },
                         shake = sim.shake,

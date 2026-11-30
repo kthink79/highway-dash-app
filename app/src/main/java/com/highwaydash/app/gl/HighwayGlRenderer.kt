@@ -108,6 +108,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private var trafficMeshes: Map<TrafficKind, List<GlMesh>> = emptyMap()
     private var groundMesh: GlMesh? = null
 
+    // v0.6.0: 프레임마다 다시 만드는 메시는 VBO 를 돌려 쓴다(버퍼 생성·해제 반복 제거).
+    private val shadowBuilder = MeshBuilder(16_384)
+    private val shadowMesh = DynamicMesh()
+    private val glowBatch = GlowBuilder(24_576)
+    private val glowDynamic = DynamicGlowBuffer()
+
     private val proj = FloatArray(16)
     private val view = FloatArray(16)
     private val vp = FloatArray(16)
@@ -277,6 +283,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             eyeX = eyeX, eyeY = eyeY, eyeZ = eyeZ,
             lookX = look[0], lookY = look[1], lookZ = look[2],
             aspect = viewW.toFloat() / viewH.toFloat(),
+            // v0.6.0: 속도가 높을수록 시야각을 살짝 넓혀 속도감을 만든다.
+            fovYDeg = ViewRig.speedFovDeg(st.speedKmh),
         )
 
         // ---- 하늘 (깊이 쓰기 끔)
@@ -287,6 +295,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform3f(sp.uniform("uSunColor"), env.sun[0], env.sun[1], env.sun[2])
         GLES20.glUniform2f(sp.uniform("uSunScreen"), env.sunScreenX, env.sunScreenY)
         GLES20.glUniform1f(sp.uniform("uNight"), env.night)
+        // v0.6.0: 구름이 흘러가도록 시간을 넘긴다.
+        GLES20.glUniform1f(sp.uniform("uTime"), st.elapsed.toFloat())
         sky?.draw(sp)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
 
@@ -318,6 +328,9 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
         scene?.road?.draw(p)
         scene?.scenery?.draw(p)
+
+        // ---- v0.6.0 차량 접지 그림자(아메비언트 오클루전) — 차체가 노면에 붙어 보이게 한다
+        drawContactShadows(p, t, st, playerX, playerZ, h)
 
         // ---- 교통 차량
         for (v in st.traffic) {
@@ -371,10 +384,86 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
 
         /** 고스트 차량 투명도. */
         const val GHOST_ALPHA = 0.38f
+
+        /** 접지 그림자를 까는 높이(m). 노면 크라운(가운데 0.10m) 위에 살짝 뜨게 둔다. */
+        const val SHADOW_Y = 0.13f
+
+        /** 그림자 한 겹의 알파(세 겹을 겹쳐 가운데가 진해진다). */
+        const val SHADOW_ALPHA = 0.12f
+    }
+
+    // ---------------------------------------------------------------- 접지 그림자
+
+    /**
+     * v0.6.0: 차량 아래에 부드러운 그림자를 깐다(접지 앰비언트 오클루전).
+     *
+     * 반투명 검정 사각형 세 겹을 겹쳐 가운데가 진하고 가장자리로 갈수록 연해지는
+     * 얼룩을 만든다. LIT 셰이더의 FLAG_SHADOW 분기가 조명·림라이트를 건너뛰므로 밝은
+     * 노면에서도 회색으로 뜨지 않고 자연스럽게 어두워진다. 한 프레임 메시를
+     * [DynamicMesh] 로 올려 그리므로 드로우콜은 1회다.
+     */
+    private fun drawContactShadows(
+        p: GlProgram,
+        t: Track,
+        st: GlFrameState,
+        playerX: Double,
+        playerZ: Double,
+        heading: Double,
+    ) {
+        val c = car ?: return
+        val b = shadowBuilder
+        b.reset()
+        fun layer(x: Double, z: Double, hd: Double, halfLen: Double, halfWid: Double) {
+            val fx = ViewRig.forwardX(hd)
+            val fz = ViewRig.forwardZ(hd)
+            val rx = ViewRig.rightX(hd)
+            val rz = ViewRig.rightZ(hd)
+            fun q(l: Double, w: Double): FloatArray = floatArrayOf(
+                (x + fx * l + rx * w).toFloat(), SHADOW_Y, (z + fz * l + rz * w).toFloat(),
+            )
+            b.quad(
+                q(-halfLen, -halfWid), q(-halfLen, halfWid), q(halfLen, halfWid), q(halfLen, -halfWid),
+                0f, 1f, 0f, 0.02f, 0.025f, 0.035f, GlFormat.FLAG_SHADOW,
+            )
+        }
+        fun blob(x: Double, z: Double, hd: Double, halfLen: Double, halfWid: Double) {
+            layer(x, z, hd, halfLen * 1.20, halfWid * 1.28)
+            layer(x, z, hd, halfLen * 0.98, halfWid * 1.02)
+            layer(x, z, hd, halfLen * 0.70, halfWid * 0.74)
+        }
+        blob(playerX, playerZ, heading, c.lengthM / 2, c.widthM / 2)
+        for (v in st.traffic) {
+            // 그림자는 가까운 차만(면 단위가 커 먼 그림자는 보이지 않는다)
+            if (v.s < st.s - 40.0 || v.s > st.s + 220.0) continue
+            val tp = t.poseAt(v.s)
+            val lat = t.laneCenterAt(v.laneF, v.s)
+            blob(
+                ViewRig.worldX(tp, lat), ViewRig.worldZ(tp, lat), tp.heading,
+                v.kind.lengthM / 2, v.kind.widthM / 2,
+            )
+        }
+        shadowMesh.update(b.build())
+
+        p.use()
+        identity(model)
+        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, vp, 0)
+        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+        GLES20.glUniform1f(p.uniform("uAlpha"), SHADOW_ALPHA)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        // 16-bit 깊이 버퍼에서는 9cm 높이차가 먼 거리에서 깊이 단위보다 작아져
+        // 그림자가 조각나며 깜박인다. 폴리곤 오프셋으로 항상 노면 앞에 오게 한다.
+        GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
+        GLES20.glPolygonOffset(-1.0f, -8.0f)
+        shadowMesh.draw(p)
+        GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUniform1f(p.uniform("uAlpha"), 1f)
     }
 
     // ---------------------------------------------------------------- 장면 재구성
-
     private fun rebuildScene(t: Track) {
         sceneDirty = false // 실패해도 매 프레임 재시도하지 않는다(2D 폴백으로 넘어간다).
         val old = scene
@@ -591,17 +680,15 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             glowBillboard(b, ix.toFloat(), 0.75f, iz.toFloat(), 0.62f, r, g, bl, 0.45f)
         }
 
-        val mesh = GlowMesh(b.build())
-        mesh.upload()
+        glowDynamic.update(b.build())
         gp.use()
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         GLES20.glDepthMask(false)
         GLES20.glUniformMatrix4fv(gp.uniform("uMVP"), 1, false, vp, 0)
-        mesh.draw(gp)
+        glowDynamic.draw(gp)
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_BLEND)
-        mesh.release()
     }
 
     /**
@@ -709,17 +796,15 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             }
         }
         if (!any) return
-        val mesh = GlowMesh(b.build())
-        mesh.upload()
+        glowDynamic.update(b.build())
         gp.use()
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         GLES20.glDepthMask(false)
         GLES20.glUniformMatrix4fv(gp.uniform("uMVP"), 1, false, vp, 0)
-        mesh.draw(gp)
+        glowDynamic.draw(gp)
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_BLEND)
-        mesh.release()
     }
 
     // ---------------------------------------------------------------- 도우미

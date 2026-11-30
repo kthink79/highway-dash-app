@@ -102,8 +102,8 @@ object ViewRig {
     // ------------------------------------------------------------------ 행렬
 
     /** 원근 투영 행렬(열 우선 4x4)을 [out]에 채운다. */
-    fun perspective(out: FloatArray, aspect: Float) {
-        val f = (1.0 / tan(Math.toRadians(FOV_Y_DEG / 2.0))).toFloat()
+    fun perspective(out: FloatArray, aspect: Float, fovYDeg: Float = FOV_Y_DEG) {
+        val f = (1.0 / tan(Math.toRadians(fovYDeg / 2.0))).toFloat()
         for (i in 0 until 16) out[i] = 0f
         out[0] = f / aspect
         out[5] = f
@@ -179,11 +179,19 @@ object ViewRig {
         eyeX: Double, eyeY: Double, eyeZ: Double,
         lookX: Double, lookY: Double, lookZ: Double,
         aspect: Float,
+        fovYDeg: Float = FOV_Y_DEG,
     ) {
-        perspective(proj, aspect)
+        perspective(proj, aspect, fovYDeg)
         lookAtCockpit(view, eyeX, eyeY, eyeZ, lookX, lookY, lookZ)
         multiply(vp, proj, view)
     }
+
+    /**
+     * v0.6.0: 속도에 따른 시야각. 빠를수록 시야가 살짝 넓어져 속도감이 생긴다
+     * (64° → 약 69°, 원근 왜곡이 눈에 띄지 않는 범위).
+     */
+    fun speedFovDeg(speedKmh: Double): Float =
+        FOV_Y_DEG + 5f * (speedKmh / 220.0).coerceIn(0.0, 1.0).toFloat()
 
     /**
      * 월드 점을 화면 좌표로 투영한다.

@@ -381,6 +381,6 @@ class RouteRepository {
     private fun Double.round5(): String = NumFmt.fixed(this, 5)
 
     companion object {
-        const val USER_AGENT = "HighwayDash/0.5.0 (Android; kthink79@gmail.com)"
+        const val USER_AGENT = "HighwayDash/0.6.0 (Android; kthink79@gmail.com)"
     }
 }

@@ -44,11 +44,31 @@ class TrafficVehicle(
     var speed: Double,
     val kind: TrafficKind,
     val colorSeed: Int,
+    /**
+     * v0.6.0: 이 차가 스스로 내려는 순항 속도. 앞차를 만나면 [speed] 가 이보다 낮아진다.
+     * (예전에는 [speed] 하나뿐이라 앞차를 만나도 그대로 달려 차를 뚫고 지나갔다)
+     */
+    val cruiseSpeed: Double = speed,
 ) {
     var changing = false
     var changePrep = 0.0
     var cooldown: Double = 2.0 + (colorSeed % 5)
     val blinkerOn: Boolean get() = changing && changePrep <= 0.45
+
+    /** v0.6.0: 이번 차선 변경을 시작한 원래 차선(중단하면 여기로 돌아간다). */
+    var originLane: Int = targetLane
+
+    /** v0.6.0: 다른 차가 같은 차선으로 들어오지 못하도록 잡아 둔 차선(-1 이면 없음). */
+    var reservedLane: Int = -1
+
+    /** v0.6.0: 도로가 좁아져 강제로 합류 중인지(안전 검사를 건너뛴다). */
+    var forcedMerge = false
+
+    /** v0.6.0: 차선 변경 중 옆 차선이 막혀 멈춰 있는 시간(초). 길어지면 변경을 포기한다. */
+    var holdTime = 0.0
+
+    /** v0.6.0: 이번 프레임에 속도가 줄었는지(후미등 제동등 표시용). */
+    var braking = false
 
     /** 직전 프레임의 주행 거리. 프레임 사이를 뛰어넘는 충돌(터널링)을 막는 연속 판정에 쓴다. */
     var prevS: Double = s
@@ -132,6 +152,37 @@ class RaceSim(
         const val MAGNET_RANGE_LAT = 6.0
         const val MAGNET_PULL_S = 26.0
         const val MAGNET_PULL_LAT = 26.0
+
+        // ---- v0.6.0 교통 차량 겹침 방지 -------------------------------------------------
+        /** 앞차와 멈춰 있을 때의 최소 범퍼 간격(m). */
+        const val CAR_FOLLOW_STOP_GAP = 7.0
+        /** 속도에 비례해 더 벌리는 앞차 간격(초). 사람이 0.55초 거리를 두는 것과 같다. */
+        const val CAR_FOLLOW_HEADWAY = 0.55
+        /** 교통 차량이 낼 수 있는 가속도(m/s²). */
+        const val TRAFFIC_ACCEL = 2.2
+        /** 교통 차량이 쓰는 제동 감속도(m/s²). 앞차와의 거리 계산(v² = 2as)에도 쓴다. */
+        const val TRAFFIC_BRAKE = 6.0
+        /** 하드 분리 시 차체 사이에 남기는 종방향 여백(m). */
+        const val SEPARATION_MARGIN = 0.25
+        /** 두 차를 같은 차로 띠로 볼 때 차폭에 더하는 여유(m). */
+        const val SEPARATION_LATERAL_M = 0.30
+        /** 차선 변경 깜빡이 시간(초). */
+        const val LANE_CHANGE_PREP = 0.9
+        /** 차선 변경 횡이동 속도(차선/초). */
+        const val LANE_CHANGE_RATE = 0.75
+        /** 차선 변경을 시작하려면 옆 차선 차량과 필요한 최소 종방향 간격(m). */
+        const val LANE_CHANGE_MIN_GAP = 14.0
+        /** 속도에 비례해 더 요구하는 옆 차선 간격(초). */
+        const val LANE_CHANGE_HEADWAY = 1.0
+        /** 뒤에서 빠르게 따라오는 차가 있으면 이 시간 안에 닿는다면 변경하지 않는다(초). */
+        const val LANE_CHANGE_TIME_GAP = 1.6
+        /** 차선 변경 중 옆 차선이 막혀 기다릴 수 있는 최대 시간(초). 넘으면 원래 차선으로 돌아간다. */
+        const val LANE_CHANGE_HOLD_MAX = 1.8
+        /** 하드 분리 반복 횟수(차가 여러 대 줄지어 있어도 겹침이 풀리게 한다). */
+        const val SEPARATION_PASSES = 6
+        /** 스폰 때의 최소 간격(m)과 속도 비례 여유(초). */
+        const val SPAWN_MIN_GAP = 12.0
+        const val SPAWN_HEADWAY = 1.1
     }
 
     private val rnd = Random(seed)
@@ -295,6 +346,10 @@ class RaceSim(
     private var nextId = 1
     private var spawnCursor = 120.0
     private var itemCursor = 260.0
+
+    /** v0.6.0: 이번 프레임에 교통 차량끼리 겹침이 발견되어 밀어낸 횟수(테스트·디버그용). */
+    var separationPushes = 0
+        private set
 
     val traffic = ArrayList<TrafficVehicle>()
     val items = ArrayList<RoadItem>()
@@ -529,64 +584,254 @@ class RaceSim(
 
     // ------------------------------------------------------------------ 교통
 
+    /**
+     * v0.6.0: 교통 차량 한 프레임 진행.
+     *
+     * 예전에는 차마다 정해진 속도로 그냥 앞으로 밀어 버려서, 빠른 차가 느린 차를 그대로
+     * 뚫고 지나가 두 차가 겹쳐 보였다. 이제는
+     * 1) 차선 계획(합류·차선 변경) → 2) 차선 이동 → 3) 앞차 간격 추종 → 4) 하드 분리
+     * 순서로 움직여, 같은 차로 띠에 있는 차 두 대가 겹치는 일이 남지 않는다.
+     */
     private fun updateTraffic(dt: Double, oldS: Double) {
         val target = targetTraffic()
+        separationPushes = 0
         for (t in traffic) {
-            t.prevS = t.s
-            t.s += t.speed * dt
             t.cooldown -= dt
-            // 차선이 줄어드는 구간에서는 남은 차로로 합류한다(도로 폭도 같이 줄어든다).
-            val maxLane = (track.laneCountAt(t.s) - 1).coerceAtLeast(0)
-            if (t.targetLane > maxLane) t.targetLane = maxLane
-            if (t.laneF > maxLane + 1e-6) {
-                t.laneF = max(maxLane.toDouble(), t.laneF - 0.9 * dt)
-                if (!t.changing) {
-                    t.changing = true
-                    t.changePrep = 0.35
-                    t.targetLane = maxLane
-                }
-            }
-            if (!t.changing && t.cooldown <= 0.0) {
-                maybeChangeLane(t)
-            }
-            if (t.changing) {
-                t.changePrep -= dt
-                if (t.changePrep <= 0.0) {
-                    val diff = t.targetLane - t.laneF
-                    val step = 0.55 * dt
-                    if (abs(diff) <= step) {
-                        t.laneF = t.targetLane.toDouble()
-                        t.changing = false
-                        t.cooldown = 2.5 + rnd.nextDouble() * 4.0
-                    } else {
-                        t.laneF += sign(diff) * step
-                    }
-                }
-            }
+            planLane(t)
         }
+        for (t in traffic) animateLane(t, dt)
+        advanceTraffic(dt)
+        enforceTrafficSeparation()
         traffic.removeAll { it.s < oldS - 120.0 || it.s > oldS + 1600.0 }
 
         // 앞쪽에 차량을 계속 채워 넣는다.
         if (trafficEnabled) {
             var guard = 0
-            while (traffic.size < target && guard < 40) {
+            while (traffic.size < target && guard < 80) {
                 guard++
-                spawnCursor = max(spawnCursor, oldS + 160.0)
-                if (!spawnOne(spawnCursor)) break
-                spawnCursor += 24.0 + rnd.nextDouble() * 40.0
+                spawnCursor = max(spawnCursor, oldS + 200.0)
+                if (spawnCursor > oldS + 1200.0) break
+                // 자리가 없으면 그 지점은 건너뛰고 더 앞에서 다시 시도한다(예전에는 곧바로 멈춰
+                // 교통량이 목표치에 못 미치는 일이 있었다).
+                spawnOne(spawnCursor)
+                spawnCursor += 26.0 + rnd.nextDouble() * 34.0
             }
-            spawnCursor = max(spawnCursor, oldS + 120.0)
         }
+    }
+
+    /** 차로 띠 판정에 쓰는 횡 오프셋. 차선 변경 중이면 실제 횡위치가 그대로 나온다. */
+    private fun latOf(t: TrafficVehicle, atS: Double = t.s): Double =
+        track.laneCenterAt(t.laneF, atS)
+
+    /** 두 차가 차체 상자 기준으로 같은 차로 띠에 있는지(차폭 절반의 합 + 여유). */
+    private fun sameBand(latA: Double, widthA: Double, latB: Double, widthB: Double): Boolean =
+        abs(latA - latB) < (widthA + widthB) / 2.0 + SEPARATION_LATERAL_M
+
+    /**
+     * 차선 계획. 도로가 좁아져 지금 차선이 사라지면 남은 차로로 반드시 합류하고,
+     * 그렇지 않으면 가끔 안전한 차선으로 옮긴다.
+     */
+    private fun planLane(t: TrafficVehicle) {
+        val lanes = track.laneCountAt(t.s).coerceAtLeast(1)
+        val maxLane = (lanes - 1).coerceAtLeast(0)
+        // 도로 폭(테이퍼 포함) 안에 차체가 들어가는 최대 차선 위치.
+        val usable = usableLaneF(t.s, t.kind.widthM)
+        if (t.laneF > usable + 1e-6) {
+            // 사라지는 차로에 남아 있다: 도로 폭에 맞춰 안쪽으로 밀어 넣고 합류를 시작한다.
+            // (그대로 두면 차가 갓길·가드레일 바깥으로 그려져 앞차와 겹쳐 보인다)
+            t.laneF = usable
+            val target = min(maxLane, kotlin.math.floor(usable + 1e-6).toInt().coerceAtLeast(0))
+            if (t.targetLane > target) t.targetLane = target
+            if (!t.changing) {
+                t.changing = true
+                t.changePrep = 0.5
+                t.originLane = target
+                t.reservedLane = target
+                t.forcedMerge = true
+                t.holdTime = 0.0
+            }
+            return
+        }
+        if (t.targetLane > maxLane) t.targetLane = maxLane
+        if (t.changing || t.cooldown > 0.0) return
+        maybeChangeLane(t)
+    }
+
+    /**
+     * [atS] 지점에서 차폭 [widthM] 인 차가 도로를 벗어나지 않고 있을 수 있는 최대 차선 위치.
+     * 차선 중심이 도로 반폭 - 차폭/2 를 넘지 않도록 식을 풀면 lanes - 0.5 - width/(2·차선폭) 이다.
+     */
+    fun usableLaneF(atS: Double, widthM: Double): Double {
+        val lanes = track.lanesAt(atS)
+        val w = track.laneWidthM.coerceAtLeast(0.1)
+        return (lanes - 0.5 - widthM / (2.0 * w)).coerceAtLeast(0.0)
+    }
+
+    /** 차선 변경 애니메이션. 옆 차선에 붙어 오는 차가 있으면 그 자리에서 기다린다. */
+    private fun animateLane(t: TrafficVehicle, dt: Double) {
+        if (!t.changing) return
+        t.changePrep -= dt
+        if (t.changePrep > 0.0) return
+        val diff = t.targetLane - t.laneF
+        if (abs(diff) < 1e-6) {
+            finishLaneChange(t)
+            return
+        }
+        // 합류가 아닌 차선 변경은 움직이는 방향의 차로 띠가 비었을 때만 횡이동한다.
+        if (!t.forcedMerge && !laneStepClear(t)) {
+            t.holdTime += dt
+            // 오래 막히면 원래 차선으로 돌아가 다시 기다린다(차선 사이에 걸친 채 겹치는 것 방지).
+            if (t.holdTime > LANE_CHANGE_HOLD_MAX && abs(t.laneF - t.originLane) > 0.05) {
+                // 복귀할 때도 깜빡이가 한 번 더 보이도록 준비 시간을 다시 준다.
+                t.targetLane = t.originLane
+                t.changePrep = LANE_CHANGE_PREP
+                t.cooldown = 1.2
+                t.holdTime = 0.0
+                t.reservedLane = -1
+            }
+            return
+        }
+        t.holdTime = 0.0
+        val step = LANE_CHANGE_RATE * dt
+        if (abs(diff) <= step) {
+            t.laneF = t.targetLane.toDouble()
+            finishLaneChange(t)
+        } else {
+            t.laneF += sign(diff) * step
+        }
+    }
+
+    private fun finishLaneChange(t: TrafficVehicle) {
+        t.changing = false
+        t.forcedMerge = false
+        t.reservedLane = -1
+        t.originLane = t.targetLane
+        t.changePrep = 0.0
+        t.cooldown = 2.5 + rnd.nextDouble() * 4.0
+    }
+
+    /**
+     * 차선 변경 중인 차가 옆 차선으로 조금 더 나아가도 되는지.
+     * 지금 횡위치 기준으로 한 발 앞선 위치에서 차체 상자가 겹칠 차가 있는지 본다.
+     */
+    private fun laneStepClear(t: TrafficVehicle): Boolean {
+        val dir = sign(t.targetLane - t.laneF)
+        if (abs(dir) < 0.5) return true
+        val probe = latOf(t, t.s) + track.laneWidthM * 0.35 * dir
+        for (o in traffic) {
+            if (o.id == t.id) continue
+            if (!sameBand(probe, t.kind.widthM, latOf(o), o.kind.widthM)) continue
+            val gap = abs(o.s - t.s) - (t.kind.lengthM + o.kind.lengthM) / 2.0
+            // 바로 앞뒤에 붙은 차가 있으면 횡이동을 멈춘다.
+            if (gap < 2.0) return false
+            if (o.s > t.s && gap / max(0.5, t.speed - o.speed) < 0.9) return false
+        }
+        return true
+    }
+
+    /** 앞차를 추종해 속도를 정하고 전진한다. */
+    private fun advanceTraffic(dt: Double) {
+        for (t in traffic) {
+            t.prevS = t.s
+            val before = t.speed
+            t.speed = followSpeed(t, dt)
+            // v0.6.0: 실제로 감속 중이면 후미등을 밝힌다(뒤에서 보는 재미·경고)
+            t.braking = t.speed < before - 0.02 || t.speed < 1.0
+            t.s += t.speed * dt
+        }
+    }
+
+    /** 같은 차로 띠의 가장 가까운 앞차(내 차도 포함). */
+    private fun followLeader(t: TrafficVehicle): Ahead? {
+        val tLat = latOf(t)
+        var best: Ahead? = null
+        for (o in traffic) {
+            if (o.id == t.id) continue
+            val ds = o.s - t.s
+            if (ds <= 0.0 || ds > 200.0) continue
+            if (!sameBand(tLat, t.kind.widthM, latOf(o), o.kind.widthM)) continue
+            val gap = ds - (t.kind.lengthM + o.kind.lengthM) / 2.0
+            if (best == null || gap < best.gap) best = Ahead(gap, o.speed)
+        }
+        // 내 차도 앞차다: 교통 차량이 내 차를 뚫고 지나가지 않게 한다.
+        val dsPlayer = s - t.s
+        if (dsPlayer > 0.0 && dsPlayer <= 200.0 &&
+            sameBand(tLat, t.kind.widthM, lateral, car.widthM)
+        ) {
+            val gap = dsPlayer - (t.kind.lengthM + car.lengthM) / 2.0
+            if (best == null || gap < best.gap) best = Ahead(gap, speed)
+        }
+        return best
+    }
+
+    /**
+     * 앞차와의 간격으로 이번 프레임 목표 속도를 구한다.
+     * v² = v앞² + 2·a·(여유거리) 로 "부딪히지 않고 따라잡을 수 있는 속도"를 계산한다.
+     */
+    private fun followSpeed(t: TrafficVehicle, dt: Double): Double {
+        val leader = followLeader(t)
+        val wanted = if (leader == null) {
+            t.cruiseSpeed
+        } else {
+            val stopGap = CAR_FOLLOW_STOP_GAP + t.speed * CAR_FOLLOW_HEADWAY
+            if (leader.gap <= stopGap) {
+                leader.speed
+            } else {
+                val free = leader.gap - stopGap
+                min(t.cruiseSpeed, sqrt(leader.speed * leader.speed + 2.0 * TRAFFIC_BRAKE * free))
+            }
+        }
+        return when {
+            t.speed < wanted - 0.01 -> min(wanted, t.speed + TRAFFIC_ACCEL * dt)
+            t.speed > wanted + 0.01 -> max(wanted, t.speed - TRAFFIC_BRAKE * 1.15 * dt)
+            else -> wanted
+        }
+    }
+
+    /**
+     * v0.6.0: 교통 차량끼리 차체 상자가 겹치면 뒤차를 앞차 뒤로 밀어낸다(하드 분리).
+     * 추종 로직이 먼저 간격을 벌리므로 여기까지 오는 경우는 드물지만, 차선 변경·합류·
+     * 프레임 점프처럼 예측이 어긋난 순간에도 겹침이 남지 않게 하는 최종 안전장치다.
+     */
+    private fun enforceTrafficSeparation() {
+        if (traffic.size < 2) return
+        repeat(SEPARATION_PASSES) {
+            val order = traffic.sortedBy { it.s }
+            var moved = false
+            for (i in 0 until order.size - 1) {
+                val rear = order[i]
+                val front = order[i + 1]
+                val halfSum = (rear.kind.lengthM + front.kind.lengthM) / 2.0 + SEPARATION_MARGIN
+                val ds = front.s - rear.s
+                if (ds >= halfSum) continue
+                if (!sameBand(latOf(rear), rear.kind.widthM, latOf(front), front.kind.widthM)) continue
+                rear.s = front.s - halfSum
+                if (rear.speed > front.speed) rear.speed = front.speed
+                separationPushes++
+                moved = true
+            }
+            if (!moved) return
+        }
+    }
+
+    /** 이 차선 [atS] 지점에 새 차를 놓아도 되는지(앞뒤 간격·차선 변경 예약까지 본다). */
+    private fun laneClearForSpawn(lane: Int, atS: Double, kind: TrafficKind, speed: Double): Boolean {
+        val lat = track.laneCenterAt(lane.toDouble(), atS)
+        val need = SPAWN_MIN_GAP + speed * SPAWN_HEADWAY
+        for (o in traffic) {
+            val band = sameBand(lat, kind.widthM, latOf(o), o.kind.widthM) ||
+                (o.reservedLane == lane && abs(o.s - atS) < need * 2.0) ||
+                (o.targetLane == lane && o.changing && abs(o.s - atS) < need * 2.0)
+            if (!band) continue
+            val gap = abs(o.s - atS) - (kind.lengthM + o.kind.lengthM) / 2.0
+            if (gap < need) return false
+        }
+        return true
     }
 
     private fun spawnOne(atS: Double): Boolean {
         if (atS > s + 1200.0) return false
         val lanes = track.laneCountAt(atS).coerceAtLeast(1)
-        val lane = rnd.nextInt(lanes)
-        // 같은 차선에 겹치는 차가 있으면 건너뛴다.
-        for (t in traffic) {
-            if (abs(t.laneF - lane) < 1.0 && abs(t.s - atS) < 34.0) return false
-        }
         val kind = when (rnd.nextInt(100)) {
             in 0..41 -> TrafficKind.SEDAN
             in 42..63 -> TrafficKind.SUV
@@ -597,17 +842,43 @@ class RaceSim(
         val base = kind.speedMin + rnd.nextDouble() * (kind.speedMax - kind.speedMin)
         val rushFactor = if (trafficLevel == TrafficLevel.RUSH) 0.82 else 1.0
         val v = base * rushFactor
-        traffic.add(
-            TrafficVehicle(
-                id = nextId++,
-                s = atS + rnd.nextDouble() * 10.0,
-                laneF = lane.toDouble(),
-                targetLane = lane,
-                speed = v,
-                kind = kind,
-                colorSeed = rnd.nextInt(97),
+        // 차선 하나를 무작위로 고른 뒤, 그 자리가 막혀 있으면 다른 차선을 차례로 살핀다.
+        val start = rnd.nextInt(lanes)
+        for (k in 0 until lanes) {
+            val lane = (start + k) % lanes
+            if (!laneClearForSpawn(lane, atS, kind, v)) continue
+            traffic.add(
+                TrafficVehicle(
+                    id = nextId++,
+                    s = atS,
+                    laneF = lane.toDouble(),
+                    targetLane = lane,
+                    speed = v,
+                    kind = kind,
+                    colorSeed = rnd.nextInt(97),
+                )
             )
-        )
+            return true
+        }
+        return false
+    }
+
+    /** 후보 차선으로 지금 옮겨도 되는지(앞뒤 간격 + 뒤에서 따라오는 차의 접근 시간). */
+    private fun laneChangeSafe(t: TrafficVehicle, cand: Int): Boolean {
+        val targetLat = track.laneCenterAt(cand.toDouble(), t.s)
+        for (o in traffic) {
+            if (o.id == t.id) continue
+            val band = sameBand(targetLat, t.kind.widthM, latOf(o), o.kind.widthM)
+            val reserved = o.reservedLane == cand && abs(o.s - t.s) < 60.0
+            if (!band && !reserved) continue
+            val ds = o.s - t.s
+            val gap = abs(ds) - (t.kind.lengthM + o.kind.lengthM) / 2.0
+            val minGap = max(LANE_CHANGE_MIN_GAP, t.speed * LANE_CHANGE_HEADWAY)
+            if (gap < minGap) return false
+            // 뒤에서 빠르게 따라오는 차가 있으면 그 차가 닿기 전에 끝낼 수 없으므로 포기한다.
+            val closing = if (ds >= 0.0) t.speed - o.speed else o.speed - t.speed
+            if (closing > 0.5 && gap / closing < LANE_CHANGE_TIME_GAP) return false
+        }
         return true
     }
 
@@ -627,23 +898,29 @@ class RaceSim(
         }
         val candidates = listOf(t.targetLane - 1, t.targetLane + 1)
             .filter { it in 0 until lanes }
-            .filter { cand -> traffic.none { o -> o.id != t.id && abs(o.laneF - cand) < 0.8 && abs(o.s - t.s) < 26.0 } }
+            .filter { laneChangeSafe(t, it) }
+            .filter { cand -> abs(track.laneCenterAt(cand.toDouble(), t.s) - latOf(t)) > 1e-6 }
         if (candidates.isEmpty()) {
             t.cooldown = 1.0
             return
         }
-        t.targetLane = candidates[rnd.nextInt(candidates.size)]
+        val cand = candidates[rnd.nextInt(candidates.size)]
+        t.originLane = t.targetLane
+        t.targetLane = cand
         t.changing = true
-        t.changePrep = 1.0
+        t.changePrep = LANE_CHANGE_PREP
+        t.reservedLane = cand
+        t.forcedMerge = false
+        t.holdTime = 0.0
     }
 
     // ------------------------------------------------------------------ 충돌/추월
 
     private fun checkInteractions(oldS: Double) {
-        val carLat = lateral
+        var contacted = false
         for (t in traffic) {
             val lat = lateralOfLane(t.laneF)
-            val dLat = carLat - lat
+            val dLat = lateral - lat
             val halfSumS = (car.lengthM + t.kind.lengthM) / 2.0
             val halfSumLat = (car.widthM + t.kind.widthM) / 2.0
 
@@ -657,6 +934,9 @@ class RaceSim(
             val crossed = (relStart < 0.0 && relEnd > 0.0) || (relStart > 0.0 && relEnd < 0.0)
             val touchingS = sGap < halfSumS || crossed
             if (touchingS && abs(dLat) < halfSumLat) {
+                // v0.6.0: 겹침은 내구도·무적과 상관없이 항상 물리적으로 풀어 둔다.
+                // (예전에는 무적 0.9초 동안 판정만 건너뛰어 두 차가 겹친 채로 지나가는 일이 있었다)
+                if (resolveContact(t, halfSumS, halfSumLat)) contacted = true
                 if (invuln > 0.0) continue
                 val closing = max(0.0, speed - t.speed)
                 // 프레임 시작에 뒤에 있던 차가 따라붙어 닿았다면 후방 추돌이다
@@ -700,6 +980,57 @@ class RaceSim(
                 }
             }
         }
+        // 내 차를 밀어낸 뒤 교통 차량끼리 다시 붙었을 수 있으니 한 번 더 벌려 둔다.
+        if (contacted) {
+            enforceTrafficSeparation()
+            resolveAllContacts()
+        }
+    }
+
+    /** 내 차와 겹쳐 있는 교통 차량을 모두 찾아 밀어낸다(프레임 안에서 두 번 돌려 확실히 풀어 준다). */
+    private fun resolveAllContacts() {
+        for (t in traffic) {
+            val halfSumS = (car.lengthM + t.kind.lengthM) / 2.0
+            val halfSumLat = (car.widthM + t.kind.widthM) / 2.0
+            resolveContact(t, halfSumS, halfSumLat)
+        }
+    }
+
+    /**
+     * v0.6.0: 내 차와 교통 차량의 차체 상자가 겹쳐 있으면 최소 침투축으로 밀어 없앤다.
+     *
+     * 종방향으로 조금만 겹쳤으면 앞뒤로, 옆으로 조금만 겹쳤으면 좌우로 민다(최소 이동 거리).
+     * 앞뒤 접촉에서 교통 차량이 앞이면 내 차를 그 차 뒤로 물리고, 뒤면 그 차를 내 차 뒤로
+     * 물린다. 옆 접촉은 내 차만 옆으로 비켜 세운다.
+     *
+     * @return 실제로 겹쳐 있어 자리를 옮겼으면 true
+     */
+    private fun resolveContact(t: TrafficVehicle, halfSumS: Double, halfSumLat: Double): Boolean {
+        val dS = t.s - s
+        val overlapS = halfSumS - abs(dS)
+        if (overlapS <= 0.0) return false
+        val lat = lateralOfLane(t.laneF)
+        val dLat = lateral - lat
+        val overlapLat = halfSumLat - abs(dLat)
+        if (overlapLat <= 0.0) return false
+        if (overlapS <= overlapLat) {
+            if (dS >= 0.0) {
+                // 교통 차량이 앞: 내 차를 그 차 범퍼 뒤로 물린다(그 차를 밀면 앞차와 또 겹친다).
+                s = max(0.0, t.s - halfSumS - SEPARATION_MARGIN)
+            } else {
+                // 교통 차량이 뒤: 그 차를 내 차 범퍼 뒤로 물리고 속도를 맞춘다.
+                t.s = s - halfSumS - SEPARATION_MARGIN
+                if (t.speed > speed) t.speed = speed
+            }
+        } else {
+            // 옆으로 스친 접촉: 내 차를 차 옆으로 밀어낸다(차선·주행 거리는 유지).
+            val side = if (dLat >= 0.0) 1.0 else -1.0
+            val want = lat + side * (halfSumLat + SEPARATION_MARGIN)
+            val limit = playableHalfWidthAt(s)
+            lateral = want.coerceIn(-limit, limit)
+            if (side * lateralVel < 0.0) lateralVel = 0.0
+        }
+        return true
     }
 
     private fun damage(amount: Double) {

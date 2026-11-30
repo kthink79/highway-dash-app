@@ -63,6 +63,7 @@ object Shaders {
         void main() {
             vec3 n = normalize(vNormal);
             vec3 viewDir = normalize(uCamera - vWorld);
+            vec3 sunDir = normalize(uLightDir);
             vec3 base = vColor;
             float emissive = 0.0;
             // 1.0 이면 아래 공통 조명식을 쓰지 않고 이 분기에서 만든 색을 그대로 쓴다(차체 도장).
@@ -73,12 +74,15 @@ object Shaders {
                 float grain = hash(floor(vWorld.xz * 7.0)) * 0.16 + hash(floor(vWorld.xz * 31.0)) * 0.06;
                 base *= (0.86 + grain);
                 // 젖은 노면: 하이라이트가 길게 늘어난 반사광
-                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                vec3 h = normalize(sunDir + viewDir);
                 float spec = pow(max(dot(n, h), 0.0), 60.0);
                 base += vec3(spec) * uWet * 1.9;
                 // 물웅덩이(젖은 노면) 얼룩
                 float puddle = smoothstep(0.72, 0.95, hash(floor(vWorld.xz * 0.8)));
                 base += vec3(0.05, 0.07, 0.10) * puddle * uWet;
+                // v0.6.0: 스침각(거의 눕어 보는 원거리 노면)에서 하늘빛이 비치는 젖은 반사
+                float fresRoad = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
+                base += mix(uSkyHorizon, uFogColor, 0.45) * fresRoad * uWet * 0.65;
             } else if (vFlag > 1.5 && vFlag < 2.5) {
                 // ---- 발광(표지판·가로등·건물 불빛·차선)
                 emissive = 1.0;
@@ -95,7 +99,7 @@ object Shaders {
                 base *= 0.72;
             } else if (vFlag > 3.5 && vFlag < 4.5) {
                 // ---- 유리: 어둡고 강한 반사
-                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                vec3 h = normalize(sunDir + viewDir);
                 float spec = pow(max(dot(n, h), 0.0), 90.0);
                 base = mix(base * 0.30, uSkyHorizon * 0.85, 0.22);
                 base += vec3(spec) * 1.05;
@@ -103,7 +107,7 @@ object Shaders {
             } else if (vFlag > 4.5 && vFlag < 5.5) {
                 // ---- 수면: 잔물결 + 반사
                 float ripple = sin(vWorld.x * 0.55 + vWorld.z * 0.9) * 0.5 + 0.5;
-                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                vec3 h = normalize(sunDir + viewDir);
                 float spec = pow(max(dot(n, h), 0.0), 24.0);
                 base += vec3(0.10, 0.14, 0.20) * ripple;
                 base += vec3(1.0, 0.86, 0.62) * spec * 0.85;
@@ -117,28 +121,42 @@ object Shaders {
                 // 지평선 근처에서 밝게 번지는 빛 띠(도장에 비치는 조명·태양)
                 sky += uSkyHorizon * (1.0 - smoothstep(0.0, 0.22, abs(refl.y))) * 0.65;
                 float fres = pow(1.0 - ndv, 4.0);
-                vec3 h = normalize(normalize(uLightDir) + viewDir);
+                vec3 h = normalize(sunDir + viewDir);
                 float coat = pow(max(dot(n, h), 0.0), 220.0);
                 float broad = pow(max(dot(n, h), 0.0), 26.0);
-                float body = max(dot(n, normalize(uLightDir)), 0.0);
+                float body = max(dot(n, sunDir), 0.0);
                 base = vColor * (0.26 + 0.62 * body + 0.10 * ndv);
                 base = mix(base, sky, 0.16 + 0.55 * fres);
                 base += sky * fres * 0.55;
                 base += vec3(1.0, 0.97, 0.90) * coat * (1.25 + 0.80 * uNight);
                 base += vec3(1.0) * broad * 0.10;
                 raw = 1.0;
+            } else if (vFlag >= 7.5) {
+                // ---- v0.6.0 접지 그림자: 조명·림라이트 없이 깔아 알파로만 어둡게 한다
+                raw = 1.0;
             } else if (vFlag >= 6.5) {
                 // ---- 고무·무광 몰딩: 거의 반사 없음
-                base = base * (0.80 + 0.20 * max(dot(n, normalize(uLightDir)), 0.0));
+                base = base * (0.80 + 0.20 * max(dot(n, sunDir), 0.0));
                 emissive = 0.0;
             }
 
-            float diff = max(dot(n, normalize(uLightDir)), 0.0);
-            vec3 lit = base * (0.36 + 0.64 * diff);
-            lit = mix(lit, base * 1.45, emissive);
-            if (raw > 0.5) lit = base;
+            float diff = max(dot(n, sunDir), 0.0);
             float fog = clamp((vDist - uFogStart) / (uFogEnd - uFogStart), 0.0, 1.0);
             fog = fog * fog;
+            vec3 lit;
+            if (raw > 0.5) {
+                // 이미 완성된 색(차체 도장·그림자)
+                lit = base;
+            } else if (emissive > 0.5) {
+                lit = base * 1.45;
+            } else {
+                // v0.6.0: 반구 앰비언트(위를 보는 면은 하늘빛, 아래로 향한 면은 어둡게)
+                //         + 실루엣 림라이트로 어두운 배경에서도 구조물 윤곽을 살린다.
+                float hemi = 0.5 + 0.5 * n.y;
+                vec3 ambient = mix(uFogColor * 0.42, uSkyHorizon * 0.55, hemi);
+                float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 3.5);
+                lit = base * (0.34 + 0.62 * diff) + ambient * base * 0.55 + uSkyHorizon * rim * 0.14;
+            }
             vec3 col = mix(lit, uFogColor, fog);
             gl_FragColor = vec4(col, uAlpha);
         }
@@ -199,9 +217,22 @@ object Shaders {
         uniform vec3 uSunColor;
         uniform vec2 uSunScreen;
         uniform float uNight;
+        // v0.6.0: 구름이 천천히 흘러가도록 시간(초)을 받는다.
+        uniform float uTime;
         varying vec3 vNd;
         float hash(vec2 p) {
             return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+        }
+        // 값 노이즈(격자 해시 4개를 부드럽게 섞는다) — 네모난 구름 방지
+        float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = hash(i);
+            float b = hash(i + vec2(1.0, 0.0));
+            float c = hash(i + vec2(0.0, 1.0));
+            float d = hash(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
         }
         void main() {
             vec2 ndc = vNd.xy;
@@ -214,6 +245,13 @@ object Shaders {
             vec2 sp = floor((ndc + 1.0) * 220.0);
             float star = step(0.9975, hash(sp));
             col += vec3(star) * uNight * smoothstep(0.05, 0.5, ndc.y);
+            // v0.6.0: 구름 — 두 겹 노이즈를 시간에 따라 흑리고, 태양 쪽은 금방으로 물든다
+            vec2 cp = vec2((ndc.x + 1.0) * 2.2, (ndc.y + 0.9) * 3.4) + vec2(uTime * 0.010, uTime * 0.004);
+            float c1 = vnoise(cp);
+            float c2 = vnoise(cp * 2.3 + vec2(3.1, 1.7));
+            float cloud = smoothstep(0.56, 0.92, c1 * 0.68 + c2 * 0.32) * smoothstep(-0.02, 0.30, ndc.y);
+            vec3 cloudCol = mix(vec3(0.62, 0.66, 0.74), uSunColor * 0.85 + vec3(0.20), glow * 0.9 + 0.1);
+            col = mix(col, cloudCol, cloud * (0.55 - 0.30 * uNight));
             // 태양/달
             float d = length((ndc - uSunScreen) * vec2(1.0, 1.6));
             col += uSunColor * (1.0 - smoothstep(0.02, 0.11, d)) * 1.2;

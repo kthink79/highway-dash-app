@@ -74,6 +74,8 @@ object GlFormat {
     const val FLAG_CAR_PAINT = 6f
     /** 타이어·범프 몰딩 같은 무광 고무/플라스틱. */
     const val FLAG_RUBBER = 7f
+    /** v0.6.0 차량 접지 그림자: 조명·림라이트를 건너뛰고 알파만으로 어둡게 깐다. */
+    const val FLAG_SHADOW = 8f
 }
 
 /**
@@ -185,6 +187,100 @@ class MeshBuilder(initialFloats: Int = 8192) {
     fun build(): FloatArray = data.copyOf(count)
 
     fun isEmpty(): Boolean = count == 0
+
+    /** 버퍼를 다시 쓰기 위해 비운다(매 프레임 새로 만드는 대신 돌려 쓸 때). */
+    fun reset() {
+        count = 0
+    }
+}
+
+/**
+ * 매 프레임 내용이 바뀌는 일반(LIT) 정점 버퍼 — 차량 접지 그림자처럼 프레임마다 위치가
+ * 달라지는 메시에 쓴다.
+ *
+ * v0.6.0: 예전에는 이런 동적 메시를 프레임마다 `GlMesh` 로 새로 만들어
+ * `glGenBuffers`/`glBufferData`/`glDeleteBuffers` 를 반복했다(프레임마다 드라이버 버퍼
+ * 생성·해제 → 순간 끊김의 원인). 여기서는 VBO 와 CPU 쪽 직접 버퍼를 한 번만 만들고
+ * `glBufferSubData` 로 내용만 갱신한다.
+ */
+class DynamicMesh {
+    private var vbo = 0
+    private var capacityBytes = 0
+    private var buffer: FloatBuffer? = null
+    private var vertexCount = 0
+
+    fun update(vertices: FloatArray) {
+        vertexCount = vertices.size / GlFormat.FLOATS
+        if (vertexCount == 0) return
+        val bytes = vertices.size * 4
+        var fb = buffer
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ensureVbo())
+        if (fb == null || fb.capacity() < vertices.size) {
+            fb = ByteBuffer.allocateDirect(bytes)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            buffer = fb
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, bytes, null, GLES20.GL_DYNAMIC_DRAW)
+            capacityBytes = bytes
+        }
+        fb.clear()
+        fb.put(vertices)
+        fb.position(0)
+        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, bytes, fb)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    fun draw(program: GlProgram) {
+        if (vbo == 0 || vertexCount == 0) return
+        val aPos = program.attrib("aPos")
+        val aNormal = program.attrib("aNormal")
+        val aColor = program.attrib("aColor")
+        val aFlag = program.attrib("aFlag")
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+        bind(aPos, 3, 0)
+        bind(aNormal, 3, 3)
+        bind(aColor, 3, 6)
+        bind(aFlag, 1, 9)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+        GLES20.glDisableVertexAttribArray(aPos)
+        GLES20.glDisableVertexAttribArray(aNormal)
+        GLES20.glDisableVertexAttribArray(aColor)
+        GLES20.glDisableVertexAttribArray(aFlag)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** 정점 수(테스트·디버깅용). */
+    val count: Int get() = vertexCount
+
+    /** 할당한 VBO 크기(바이트). */
+    val bytes: Int get() = capacityBytes
+
+    private fun ensureVbo(): Int {
+        if (vbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenBuffers(1, ids, 0)
+            vbo = ids[0]
+        }
+        return vbo
+    }
+
+    private fun bind(location: Int, size: Int, offsetFloats: Int) {
+        if (location < 0) return
+        GLES20.glEnableVertexAttribArray(location)
+        GLES20.glVertexAttribPointer(
+            location, size, GLES20.GL_FLOAT, false, GlFormat.STRIDE, offsetFloats * 4,
+        )
+    }
+
+    fun release() {
+        if (vbo != 0) {
+            GLES20.glDeleteBuffers(1, intArrayOf(vbo), 0)
+            vbo = 0
+        }
+        capacityBytes = 0
+        buffer = null
+        vertexCount = 0
+    }
 }
 
 /** GPU 정점 버퍼 하나. */
@@ -337,6 +433,87 @@ class GlowBuilder(initialFloats: Int = 2048) {
     }
 
     fun build(): FloatArray = data.copyOf(count)
+
+    /** 버퍼를 비운다(프레임마다 같은 빌더를 돌려 쓸 때). */
+    fun reset() {
+        count = 0
+    }
+}
+
+/**
+ * 매 프레임 내용이 바뀌는 가산 혼합(빛) 정점 버퍼. [DynamicMesh] 와 같은 이유로
+ * VBO·직접 버퍼를 재사용한다(프레임마다 glGenBuffers/glDeleteBuffers 반복 제거).
+ */
+class DynamicGlowBuffer {
+    private var vbo = 0
+    private var buffer: FloatBuffer? = null
+    private var vertexCount = 0
+
+    fun update(vertices: FloatArray) {
+        vertexCount = vertices.size / GlowBuilder.FLOATS
+        if (vertexCount == 0) return
+        val bytes = vertices.size * 4
+        val v = ensureVbo()
+        var fb = buffer
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, v)
+        if (fb == null || fb.capacity() < vertices.size) {
+            fb = ByteBuffer.allocateDirect(bytes)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+            buffer = fb
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, bytes, null, GLES20.GL_DYNAMIC_DRAW)
+        }
+        fb.clear()
+        fb.put(vertices)
+        fb.position(0)
+        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, bytes, fb)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    fun draw(program: GlProgram) {
+        if (vbo == 0 || vertexCount == 0) return
+        val aPos = program.attrib("aPos")
+        val aUv = program.attrib("aUv")
+        val aColor = program.attrib("aColor")
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+        if (aPos >= 0) {
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 0)
+        }
+        if (aUv >= 0) {
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 12)
+        }
+        if (aColor >= 0) {
+            GLES20.glEnableVertexAttribArray(aColor)
+            GLES20.glVertexAttribPointer(aColor, 4, GLES20.GL_FLOAT, false, GlowBuilder.STRIDE, 20)
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+        if (aPos >= 0) GLES20.glDisableVertexAttribArray(aPos)
+        if (aUv >= 0) GLES20.glDisableVertexAttribArray(aUv)
+        if (aColor >= 0) GLES20.glDisableVertexAttribArray(aColor)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    val count: Int get() = vertexCount
+
+    private fun ensureVbo(): Int {
+        if (vbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenBuffers(1, ids, 0)
+            vbo = ids[0]
+        }
+        return vbo
+    }
+
+    fun release() {
+        if (vbo != 0) {
+            GLES20.glDeleteBuffers(1, intArrayOf(vbo), 0)
+            vbo = 0
+        }
+        buffer = null
+        vertexCount = 0
+    }
 }
 
 /** 가산 혼합 정점 버퍼. */

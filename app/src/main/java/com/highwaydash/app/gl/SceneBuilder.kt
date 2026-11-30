@@ -67,8 +67,11 @@ object SceneBuilder {
 
         buildRoad(track, road)
         buildMarkings(track, road)
+        buildRoadSurfaceDetail(track, road)
         buildGuardrails(track, road)
+        buildRailReflectors(track, road)
         buildLaneSigns(track, road)
+        buildGantries(track, road)
         buildScenery(track, scenery, props, glows)
         buildTunnels(track, scenery, props)
         buildStartFinish(track, road)
@@ -115,6 +118,7 @@ object SceneBuilder {
     private fun buildRoad(track: Track, b: MeshBuilder) {
         val len = track.length
         var s = 0.0
+        var step = 0
         while (s < len) {
             val s2 = (s + ROAD_STEP).coerceAtMost(len)
             val h1 = track.halfWidthAt(s)
@@ -127,16 +131,40 @@ object SceneBuilder {
                 val isEdgeCol = i == 1 || i == 5
                 val color = if (isShoulder || isEdgeCol) SHOULDER else ASPHALT
                 val flag = if (isShoulder) GlFormat.FLAG_MATTE else GlFormat.FLAG_ASPHALT
+                // v0.6.0: 타일마다 미세한 밝기 차이를 준다 — 큰 면이 민숭민숭해 보이지 않고,
+                //  3 0~4 m 단위의 보수 흔적이 노면에 자연스럽게 섞인다(별도 메시 없이 색만 바꾸므로
+                //  깊이 겨합이 생기지 않는다).
+                val tone = tileTone(step, i, isShoulder)
                 val y1 = crown(lat1[i], h1)
                 val y2 = crown(lat2[i], h2)
                 val p0 = world(track, s, lat1[i], y1)
                 val p1 = world(track, s, lat1[i + 1], y1)
                 val p2 = world(track, s2, lat2[i + 1], y2)
                 val p3 = world(track, s2, lat2[i], y2)
-                b.quad(p0, p3, p2, p1, 0f, 1f, 0f, color[0], color[1], color[2], flag)
+                b.quad(
+                    p0, p3, p2, p1, 0f, 1f, 0f,
+                    color[0] * tone, color[1] * tone, color[2] * tone, flag,
+                )
             }
             s = s2
+            step++
         }
+    }
+
+    /**
+     * 노면 타일 밝기 계수(0.86~1.10). 위치 해시로 결정되므로 같은 코스는 항상 같은 얼룩이 된다.
+     * 아주 가끔(약 6%) 보수한 아스팔트처럼 더 어두운 타일을 섞는다.
+     */
+    private fun tileTone(step: Int, column: Int, isShoulder: Boolean): Float {
+        var h = step * 374761393 + column * 668265263
+        h = (h xor (h ushr 13)) * 1274126177
+        val u = ((h xor (h ushr 16)) and 0x7fffffff) / 2147483647.0
+        val base = 0.94 + u * 0.12
+        if (isShoulder) return base.toFloat()
+        // 3~5 타일 길이로 이어지는 큰 얼룩(보수 흔적)
+        val patch = (h ushr 7) and 0x1F
+        val dark = if (patch < 2) 0.86 else 1.0
+        return (base * dark).toFloat()
     }
 
     private fun crown(lat: Double, half: Double): Float {
@@ -235,6 +263,55 @@ object SceneBuilder {
         b.quad(tip, r3, r1, r2, 0f, 1f, 0f, LINE_WHITE[0], LINE_WHITE[1], LINE_WHITE[2], GlFormat.FLAG_EMISSIVE)
     }
 
+    // ---------------------------------------------------------------- 노면 디테일
+
+    /**
+     * v0.6.0: 아스팔트 이음매 — 90m 간격으로 길게 이어지는 가는 타르 선.
+     *
+     * 노면 위에 얇게 깔린 별도 메시는 16-bit 깊이 버퍼에서 먼 거리에 깜박일 수 있어
+     * 폭을 좁게(7cm) 두고 차선 도색과 같은 높이로 올린다. 넓은 얼룩은
+     * [tileTone] 으로 노면 타일 색을 직접 바꿔 표현한다(깊이 겨합 없음).
+     */
+    private fun buildRoadSurfaceDetail(track: Track, b: MeshBuilder) {
+        val len = track.length
+        val tarColor = floatArrayOf(0.028f, 0.031f, 0.038f)
+        var s = 60.0
+        var seed = 0x1F35
+        while (s < len) {
+            val lanes = track.laneCountAt(s).coerceAtLeast(1)
+            val lane = seed % lanes
+            seed = seed * 1103515245 + 12345
+            val half = track.halfWidthAt(s)
+            val lat = track.laneCenterAt(lane.toDouble(), s)
+            if (abs(lat) + 0.2 < half - 0.15) {
+                addGroundBand(
+                    track, b, s, s + 7.0 + ((seed ushr 8) % 9),
+                    lat, 0.07, paintY(track, s, lat, 0.030f), tarColor, GlFormat.FLAG_MATTE,
+                )
+            }
+            s += 70.0 + ((seed ushr 12) % 60)
+        }
+    }
+
+    /** 같은 횡위치의 두 지점 사이에 노면과 나란한 띠 하나를 붙인다. */
+    private fun addGroundBand(
+        track: Track,
+        b: MeshBuilder,
+        s1: Double,
+        s2: Double,
+        lat: Double,
+        halfWidth: Double,
+        y: Float,
+        color: FloatArray,
+        flag: Float,
+    ) {
+        val p0 = world(track, s1, lat - halfWidth, y)
+        val p1 = world(track, s1, lat + halfWidth, y)
+        val p2 = world(track, s2, lat + halfWidth, y)
+        val p3 = world(track, s2, lat - halfWidth, y)
+        b.quad(p0, p3, p2, p1, 0f, 1f, 0f, color[0], color[1], color[2], flag)
+    }
+
     // ---------------------------------------------------------------- 가드레일
 
     private fun buildGuardrails(track: Track, b: MeshBuilder) {
@@ -284,6 +361,72 @@ object SceneBuilder {
     }
 
     // ---------------------------------------------------------------- 표지판
+
+    /**
+     * v0.6.0: 가드레일 반사판 — 24m 간격으로 진행 방향을 향한 주황 발광판.
+     * 밤·비 오는 날 가드레일 선이 끊기지 않고 이어져 보인다(정적 메시라 비용 없음).
+     */
+    private fun buildRailReflectors(track: Track, b: MeshBuilder) {
+        var s = 24.0
+        while (s < track.length) {
+            val half = track.halfWidthAt(s) + 1.15
+            val f = forward(track, s)
+            for (side in intArrayOf(-1, 1)) {
+                val c = world(track, s, side * half, 0.74f)
+                val w = 0.085f
+                val x0 = c[0] - f[0] * w
+                val z0 = c[2] - f[2] * w
+                val x1 = c[0] + f[0] * w
+                val z1 = c[2] + f[2] * w
+                b.quad(
+                    floatArrayOf(x0, c[1] - w, z0), floatArrayOf(x1, c[1] - w, z1),
+                    floatArrayOf(x1, c[1] + w, z1), floatArrayOf(x0, c[1] + w, z0),
+                    -f[0], 0f, -f[2], 1.0f, 0.52f, 0.14f, GlFormat.FLAG_EMISSIVE,
+                )
+            }
+            s += 24.0
+        }
+    }
+
+    /**
+     * v0.6.0: 고속도로식 상단 안내판(게이트러리) — 1.4km 간격으로 차도 위를 가로지른다.
+     * 기둥·가로보·녹색 안내판·흰 태두리로 원거리 스케일을 잡아 준다.
+     */
+    private fun buildGantries(track: Track, b: MeshBuilder) {
+        var s = 700.0
+        while (s < track.length - 100.0) {
+            val half = track.halfWidthAt(s) + 1.6
+            val l = world(track, s, -half, 0f)
+            val r = world(track, s, half, 0f)
+            b.box(l[0], 3.4f, l[2], 0.32f, 6.8f, 0.32f, STEEL[0], STEEL[1], STEEL[2])
+            b.box(r[0], 3.4f, r[2], 0.32f, 6.8f, 0.32f, STEEL[0], STEEL[1], STEEL[2])
+            val rt = right(track, s)
+            val mid = world(track, s, 0.0, 6.6f)
+            val span = (half * 2).toFloat()
+            b.box(mid[0], 6.55f, mid[2], rt[0] * span, 0.42f, rt[2] * span, STEEL[0], STEEL[1], STEEL[2])
+            // 녹색 안내판(진행 방향 쪽면) + 흰 태두리
+            val f = forward(track, s)
+            val bw = (half * 0.55).toFloat()
+            val bh = 1.35f
+            val cy = 5.45f
+            val bc = world(track, s, 0.0, cy)
+            fun board(dw: Float, dh: Float, yc: Float, zOff: Float, col: FloatArray, flag: Float) {
+                val ox = f[0] * zOff
+                val oz = f[2] * zOff
+                b.quad(
+                    floatArrayOf(bc[0] - rt[0] * dw + ox, yc - dh, bc[2] - rt[2] * dw + oz),
+                    floatArrayOf(bc[0] + rt[0] * dw + ox, yc - dh, bc[2] + rt[2] * dw + oz),
+                    floatArrayOf(bc[0] + rt[0] * dw + ox, yc + dh, bc[2] + rt[2] * dw + oz),
+                    floatArrayOf(bc[0] - rt[0] * dw + ox, yc + dh, bc[2] - rt[2] * dw + oz),
+                    -f[0], 0f, -f[2], col[0], col[1], col[2], flag,
+                )
+            }
+            board(bw, bh, cy, 0.06f, floatArrayOf(0.035f, 0.20f, 0.10f), GlFormat.FLAG_EMISSIVE)
+            board(bw, 0.05f, cy + bh, 0.05f, floatArrayOf(0.86f, 0.90f, 0.92f), GlFormat.FLAG_EMISSIVE)
+            board(bw, 0.05f, cy - bh, 0.05f, floatArrayOf(0.86f, 0.90f, 0.92f), GlFormat.FLAG_EMISSIVE)
+            s += 1400.0
+        }
+    }
 
     private fun buildLaneSigns(track: Track, b: MeshBuilder) {
         for (t in track.laneProfile.transitions) {
@@ -465,6 +608,30 @@ object SceneBuilder {
                 b.box(p[0], 3.4f, p[2], 1.1f, 6.8f, 1.1f, CONCRETE[0], CONCRETE[1], CONCRETE[2])
             }
             os += 1100.0
+        }
+        // v0.6.0: 먼 스카이라인 — 도로 양쪽 300~800m 뒤에 큰 건물 실루엣을 세워
+        // 지평선이 비어 보이지 않게 한다(원근감·도시감이 살아난다).
+        if (kind == SceneryKind.CITY_CORE || kind == SceneryKind.CITY_EDGE) {
+            var fs = from + 40.0
+            var fi = 0
+            while (fs < to) {
+                for (side in intArrayOf(-1, 1)) {
+                    val r = SceneryHash.unit(seed + 401 + fi * 3, side + 17)
+                    val r2 = SceneryHash.unit(seed + 733 + fi * 5, side + 23)
+                    val dist = 300.0 + r * 480.0
+                    val lat = side * (track.halfWidthAt(fs) + dist)
+                    val p = world(track, fs, lat, 0f)
+                    val h = 30.0 + r2 * (if (kind == SceneryKind.CITY_CORE) 110.0 else 50.0)
+                    val w = 36.0 + r * 54.0
+                    b.box(
+                        p[0], (h / 2).toFloat(), p[2],
+                        w.toFloat(), h.toFloat(), w.toFloat(),
+                        BUILDING_FAR[0], BUILDING_FAR[1], BUILDING_FAR[2], GlFormat.FLAG_BUILDING,
+                    )
+                }
+                fs += 240.0
+                fi++
+            }
         }
     }
 
@@ -803,6 +970,20 @@ object SceneBuilder {
         // 빛무리(작고 부드러운 원형)
         glowCross(glows, hx, hy - 0.20f, hz, 0.80f, 0.95f, 0.78f, 0.52f, 0.42f)
         glowCross(glows, hx, hy - 0.22f, hz, 2.10f, 0.95f, 0.76f, 0.48f, 0.16f)
+        // v0.6.0: 노면에 깔리는 따뜻한 빛 웅덩이(램프 아래 도로가 밝아진다)
+        val toRoad = right(track, s)
+        val poolLat = half * 0.45
+        val pc = world(track, s, poolLat, 0.065f)
+        val f = forward(track, s)
+        val pl = 9.5f
+        val pw = 3.6f
+        glows.radialQuad(
+            floatArrayOf(pc[0] - f[0] * pl - toRoad[0] * pw, 0.065f, pc[2] - f[2] * pl - toRoad[2] * pw),
+            floatArrayOf(pc[0] + f[0] * pl - toRoad[0] * pw, 0.065f, pc[2] + f[2] * pl - toRoad[2] * pw),
+            floatArrayOf(pc[0] + f[0] * pl + toRoad[0] * pw, 0.065f, pc[2] + f[2] * pl + toRoad[2] * pw),
+            floatArrayOf(pc[0] - f[0] * pl + toRoad[0] * pw, 0.065f, pc[2] - f[2] * pl + toRoad[2] * pw),
+            0.95f, 0.74f, 0.42f, 0.10f,
+        )
     }
 
     private fun normalise(x: Float, y: Float, z: Float): FloatArray {
