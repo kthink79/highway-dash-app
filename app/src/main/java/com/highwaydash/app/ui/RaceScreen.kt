@@ -57,6 +57,7 @@ import com.highwaydash.app.game.Input
 import com.highwaydash.app.game.ItemShop
 import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
+import com.highwaydash.app.audio.BgmPlayer
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.RaceStatus
 import com.highwaydash.app.game.ResultCalculator
@@ -103,6 +104,8 @@ fun RaceScreen(
     dailyKey: String? = null,
     /** v0.5.0: 뒤로가기·백그라운드 전환에서 올라오는 일시정지 신호(값이 바뀌면 멈춘다). */
     pauseSignal: Int = 0,
+    /** v0.7.0: 일시정지 메뉴에서 쓸 드라이브 BGM 플레이어. */
+    bgm: BgmPlayer? = null,
     onFinish: (com.highwaydash.app.game.RaceResult, GhostRun?) -> Unit,
     onExit: () -> Unit,
 ) {
@@ -399,6 +402,13 @@ fun RaceScreen(
                     text = "${sim.lanesNow.roundToInt()}차선",
                     color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
                 )
+                // v0.7.0: 비포장 구간에서는 노면 배지를 띄워 감속을 안내한다.
+                if (sim.unpavedNow) {
+                    InfoChip(
+                        text = "${sim.surfaceNow.icon} ${sim.surfaceNow.label}",
+                        color = Hd.Amber,
+                    )
+                }
                 // v0.5.0: 야간 터널에서는 헤드라이트를 직접 켜고 끌 수 있다(끄면 시야 급감).
                 if (sim.nightNow) {
                     Box(
@@ -705,6 +715,17 @@ fun RaceScreen(
                     PrimaryButton2("계속 달리기", { paused = false }, Hd.Green)
                     Spacer(Modifier.height(10.dp))
                     GhostButton2("레이스 준비로 돌아가기", onExit)
+                    // v0.7.0: 달리는 동안에도 곡을 바꿀 수 있게 일시정지 메뉴에 BGM 조작을 둔다.
+                    if (bgm != null) {
+                        Spacer(Modifier.height(14.dp))
+                        BgmPanel(
+                            player = bgm,
+                            compact = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                        )
+                    }
                 }
             }
         }

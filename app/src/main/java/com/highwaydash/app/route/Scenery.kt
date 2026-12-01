@@ -126,10 +126,50 @@ object SceneryHash {
 }
 
 /**
+ * v0.7.0: OSM 태그 -> 지형 종류 매핑.
+ *
+ * Overpass 로 받은 `natural`·`landuse`·`water` 값을 3D 배경 지형([SceneryKind])으로 바꾼다.
+ * 순수 함수라 네트워크 없이 테스트할 수 있다.
+ */
+object OsmTerrain {
+
+    fun kindOf(natural: String? = null, landuse: String? = null, water: String? = null): SceneryKind? {
+        val n = natural?.trim()?.lowercase().orEmpty()
+        val l = landuse?.trim()?.lowercase().orEmpty()
+        val w = water?.trim()?.lowercase().orEmpty()
+        // 물·해안이 가장 강한 신호다(산림 태그가 겹쳐 있어도 물을 우선한다).
+        if (w in setOf("sea", "bay", "strait", "ocean", "lake", "reservoir", "river", "canal")) {
+            return if (w == "lake" || w == "reservoir" || w == "river" || w == "canal") SceneryKind.RIVER
+            else SceneryKind.COAST
+        }
+        if (n in setOf("coastline", "beach", "bay", "shoal", "sand")) return SceneryKind.COAST
+        if (n in setOf("water")) return SceneryKind.RIVER
+        if (n in setOf("peak", "mountain_range", "ridge", "cliff", "scree", "volcano", "arete",
+                "bare_rock", "rock", "stone", "blockfield")
+        ) {
+            return SceneryKind.MOUNTAIN
+        }
+        if (n == "wood" || l == "forest") return SceneryKind.FOREST
+        if (l in setOf("industrial", "port", "quarry", "railway", "landfill")) return SceneryKind.INDUSTRIAL
+        if (l in setOf("residential", "commercial", "retail", "construction", "education")) {
+            return SceneryKind.CITY_EDGE
+        }
+        if (l in setOf("meadow", "farmland", "orchard", "vineyard", "farmyard", "greenhouse_horticulture",
+                "allotments", "grass", "village_green", "recreation_ground", "cemetery")
+        ) {
+            return SceneryKind.PLAIN
+        }
+        if (n in setOf("scrub", "heath", "grassland", "wetland", "fell", "moor")) return SceneryKind.PLAIN
+        return null
+    }
+}
+
+/**
  * 코스별 지형 스크립트 -> [SceneryProfile] 생성기.
  *
  * 내장 12개 구간은 실제 지역 성격(도심·한강·산악·해안 등)을 반영한 표를 쓰고,
- * 그 밖의 경로(실시간 OSRM 등)는 곡률·평균속도로 지형을 추정한다.
+ * 그 밖의 경로(실시간 OSRM 등)는 OSM 지형 표본이 있으면 그것을, 없으면
+ * 곡률·평균속도로 지형을 추정한다.
  */
 object SceneryPlanner {
 
@@ -275,11 +315,121 @@ object SceneryPlanner {
         meanSpeedKmh: Double,
         lanes: Int,
         points: List<TrackPoint>,
+        /** v0.7.0: OSM natural/landuse 표본. 비어 있으면 기존 추정을 쓴다. */
+        terrain: List<TerrainSample> = emptyList(),
     ): SceneryProfile {
         val id = segmentId.substringBefore('#')
         val sc = table[id]
-        return if (sc != null && length > 200.0) fromScript(sc, length, fromName, toName, lanes)
-        else generic(id, fromName, toName, length, meanSpeedKmh, lanes, points)
+        return when {
+            terrain.isNotEmpty() && length > 200.0 ->
+                fromTerrain(length, fromName, toName, lanes, terrain)
+            sc != null && length > 200.0 -> fromScript(sc, length, fromName, toName, lanes)
+            else -> generic(id, fromName, toName, length, meanSpeedKmh, lanes, points)
+        }
+    }
+
+    /**
+     * v0.7.0: OSM 지형 표본으로 구간을 나눈다.
+     *
+     * 표본은 경로 위의 한 점(거리 s)이므로, 이웃 표본의 중간 지점을 경계로 삼아
+     * 코스 전체를 빈틈없이 덮는다. 같은 지형이 이어지면 한 구간으로 합치고,
+     * 120m 보다 짧은 조각은 앞 구간에 흡수해 3D 배경이 잘게 깜박이지 않게 한다.
+     */
+    fun fromTerrain(
+        length: Double,
+        fromName: String,
+        toName: String,
+        lanes: Int,
+        terrain: List<TerrainSample>,
+    ): SceneryProfile {
+        val sorted = terrain
+            .filter { it.s.isFinite() }
+            .map { it.copy(s = it.s.coerceIn(0.0, length)) }
+            .sortedBy { it.s }
+        if (sorted.isEmpty() || length <= 0.0) {
+            val plane = listOf(SceneryZone(0.0, length, SceneryKind.PLAIN, 3))
+            return SceneryProfile(
+                zones = plane,
+                bridges = emptyList(),
+                tunnels = emptyList(),
+                barriers = emptyList(),
+                labels = listOf(SceneryLabel(0.0, fromName), SceneryLabel(length, toName)),
+                length = length,
+            )
+        }
+        // 경계: 첫 표본은 0 부터, 마지막 표본은 length 까지.
+        val zones = ArrayList<SceneryZone>()
+        for (i in sorted.indices) {
+            val cur = sorted[i]
+            val from = if (i == 0) 0.0 else (sorted[i - 1].s + cur.s) / 2.0
+            val to = if (i == sorted.size - 1) length else (cur.s + sorted[i + 1].s) / 2.0
+            if (to - from < 1.0) continue
+            val waterSide = when (cur.kind) {
+                SceneryKind.COAST, SceneryKind.RIVER -> cur.waterSide
+                else -> 0
+            }
+            zones.add(
+                SceneryZone(
+                    fromS = from,
+                    toS = to,
+                    kind = cur.kind,
+                    seed = 17 + i * 31 + cur.kind.ordinal * 7,
+                    waterSide = waterSide,
+                )
+            )
+        }
+        val merged = mergeZones(zones, length)
+        val bridges = merged.filter { it.kind == SceneryKind.BRIDGE }
+            .map { ScenerySpan(it.fromS, it.toS, "교량") }
+        val labels = listOf(
+            SceneryLabel(0.0, fromName),
+            SceneryLabel(length, toName),
+        )
+        return SceneryProfile(
+            zones = merged,
+            bridges = bridges,
+            tunnels = emptyList(),
+            barriers = autoBarriers(merged, lanes),
+            labels = labels,
+            length = length,
+        )
+    }
+
+    /**
+     * 같은 지형이 이어지는 구간을 합치고, 너무 짧은 조각을 앞 구간에 붙인다.
+     * 첫 구간은 반드시 0 에서, 마지막 구간은 length 에서 끝나도록 맞춘다.
+     */
+    internal fun mergeZones(input: List<SceneryZone>, length: Double, minLength: Double = 120.0): List<SceneryZone> {
+        if (input.isEmpty()) return listOf(SceneryZone(0.0, length, SceneryKind.PLAIN, 3))
+        val out = ArrayList<SceneryZone>()
+        for (z in input.sortedBy { it.fromS }) {
+            val last = out.lastOrNull()
+            if (last == null) {
+                out.add(z.copy(fromS = 0.0))
+                continue
+            }
+            if (last.kind == z.kind && last.waterSide == z.waterSide) {
+                out[out.size - 1] = last.copy(toS = z.toS)
+                continue
+            }
+            if (z.toS - z.fromS < minLength) {
+                // 짧은 조각은 앞 구간에 흡수한다(마지막 구간이면 뒤에서 늘린다).
+                out[out.size - 1] = last.copy(toS = z.toS)
+                continue
+            }
+            out.add(z)
+        }
+        val fixed = ArrayList<SceneryZone>(out.size)
+        out.forEachIndexed { i, z ->
+            val from = if (i == 0) 0.0 else z.fromS
+            val to = if (i == out.size - 1) length else z.toS
+            fixed.add(z.copy(fromS = from, toS = to))
+        }
+        // 병합 뒤에도 비어 있는 구간이 생기지 않게 마지막을 length 로 고정한다.
+        if (fixed.last().toS < length) {
+            fixed[fixed.size - 1] = fixed.last().copy(toS = length)
+        }
+        return fixed
     }
 
     private fun fromScript(

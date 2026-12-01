@@ -40,11 +40,25 @@ object SceneBuilder {
     private val SIGN_YELLOW = floatArrayOf(1.0f, 0.82f, 0.10f)
     private val LAMP_POLE = floatArrayOf(0.30f, 0.32f, 0.35f)
     private val LAMP_HOUSING = floatArrayOf(0.13f, 0.14f, 0.16f)
+    // v0.7.0: 비포장 노면 색(흙·자갈·모래).
+    private val DIRT_ROAD = floatArrayOf(0.315f, 0.223f, 0.128f)
+    private val GRAVEL_ROAD = floatArrayOf(0.275f, 0.258f, 0.232f)
+    private val SAND_ROAD = floatArrayOf(0.455f, 0.386f, 0.262f)
+    private val DIRT_SHOULDER = floatArrayOf(0.245f, 0.180f, 0.105f)
+    private val SAND_SHOULDER = floatArrayOf(0.395f, 0.335f, 0.225f)
+    // v0.7.0: 해변·암벽 색.
+    private val SAND_BEACH = floatArrayOf(0.52f, 0.45f, 0.30f)
+    private val FOAM = floatArrayOf(0.86f, 0.90f, 0.90f)
+    private val ROCK = floatArrayOf(0.185f, 0.175f, 0.170f)
+    private val ROCK_LIGHT = floatArrayOf(0.255f, 0.240f, 0.228f)
+    private val SNOW = floatArrayOf(0.86f, 0.89f, 0.93f)
 
     class Scene(
         val road: GlMesh,
         val scenery: GlMesh,
         val glows: GlowMesh,
+        /** v0.7.0: 실제 지역명이 적힌 안내판(텍스처는 렌더러가 만든다). */
+        val signage: List<SignPlacement> = emptyList(),
     ) {
         /** 정적 메시를 GPU 버퍼로 올린다. upload() 를 건너뛰면 vbo 가 0 이라 아무것도 그려지지 않는다. */
         fun upload() {
@@ -64,6 +78,7 @@ object SceneBuilder {
         val road = MeshBuilder(220_000)
         val props = MeshBuilder(400_000)
         val glows = GlowBuilder(20_000)
+        val signs = ArrayList<SignPlacement>()
 
         buildRoad(track, road)
         buildMarkings(track, road)
@@ -71,7 +86,8 @@ object SceneBuilder {
         buildGuardrails(track, road)
         buildRailReflectors(track, road)
         buildLaneSigns(track, road)
-        buildGantries(track, road)
+        buildGantries(track, road, signs)
+        buildDistanceMarkers(track, road, signs)
         buildScenery(track, scenery, props, glows)
         buildTunnels(track, scenery, props)
         buildStartFinish(track, road)
@@ -80,6 +96,7 @@ object SceneBuilder {
             road = GlMesh(road.build()),
             scenery = GlMesh(props.build()),
             glows = GlowMesh(glows.build()),
+            signage = signs,
         )
     }
 
@@ -123,14 +140,30 @@ object SceneBuilder {
             val s2 = (s + ROAD_STEP).coerceAtMost(len)
             val h1 = track.halfWidthAt(s)
             val h2 = track.halfWidthAt(s2)
+            // v0.7.0: OSM surface 에 따라 아스팔트·흰·자갈·모래 노면을 바꾼다.
+            val surf = track.surfaceAt(s)
+            val roadColor = when (surf) {
+                com.highwaydash.app.route.RoadSurface.PAVED -> ASPHALT
+                com.highwaydash.app.route.RoadSurface.DIRT -> DIRT_ROAD
+                com.highwaydash.app.route.RoadSurface.GRAVEL -> GRAVEL_ROAD
+                com.highwaydash.app.route.RoadSurface.SAND -> SAND_ROAD
+            }
+            val shoulderColor = when (surf) {
+                com.highwaydash.app.route.RoadSurface.PAVED -> SHOULDER
+                com.highwaydash.app.route.RoadSurface.DIRT -> DIRT_SHOULDER
+                com.highwaydash.app.route.RoadSurface.GRAVEL -> floatArrayOf(0.22f, 0.21f, 0.19f)
+                com.highwaydash.app.route.RoadSurface.SAND -> SAND_SHOULDER
+            }
+            // 비포장은 젖은 아스팔트 광택(FLAG_ASPHALT)을 쓰지 않는다.
+            val roadFlag = if (surf.unpaved) GlFormat.FLAG_MATTE else GlFormat.FLAG_ASPHALT
             // 횡단 5열: 바깥어깨·차도끝·중앙·차도끝·바깥어깨 (가운데가 살짝 높은 크라운)
             val lat1 = doubleArrayOf(-h1 - 1.05, -h1, -h1 / 2, 0.0, h1 / 2, h1, h1 + 1.05)
             val lat2 = doubleArrayOf(-h2 - 1.05, -h2, -h2 / 2, 0.0, h2 / 2, h2, h2 + 1.05)
             for (i in 0 until 6) {
                 val isShoulder = i == 0 || i == 5
                 val isEdgeCol = i == 1 || i == 5
-                val color = if (isShoulder || isEdgeCol) SHOULDER else ASPHALT
-                val flag = if (isShoulder) GlFormat.FLAG_MATTE else GlFormat.FLAG_ASPHALT
+                val color = if (isShoulder || isEdgeCol) shoulderColor else roadColor
+                val flag = if (isShoulder) GlFormat.FLAG_MATTE else roadFlag
                 // v0.6.0: 타일마다 미세한 밝기 차이를 준다 — 큰 면이 민숭민숭해 보이지 않고,
                 //  3 0~4 m 단위의 보수 흔적이 노면에 자연스럽게 섞인다(별도 메시 없이 색만 바꾸므로
                 //  깊이 겨합이 생기지 않는다).
@@ -189,6 +222,13 @@ object SceneBuilder {
             val h2 = track.halfWidthAt(s2)
             val lanes1 = track.lanesAt(s)
             val lanes2 = track.lanesAt(s2)
+            // v0.7.0: 비포장 구간에는 차선·중심선을 긋지 않고, 바뀌 지나간 바퀴 자욱만 남긴다.
+            val surf = track.surfaceAt(s)
+            if (surf.unpaved) {
+                addWheelRuts(track, b, s, s2, surf)
+                s = s2
+                continue
+            }
             val dashOn = (s % 9.0) < 3.4
             // 차선 경계 점선(흰색)
             if (dashOn) {
@@ -215,9 +255,32 @@ object SceneBuilder {
         for (t in track.laneProfile.transitions) {
             if (!t.narrows) continue
             val arrowAt = (t.s - t.taperM).coerceAtLeast(0.0)
+            if (track.unpavedAt(arrowAt)) continue
             val laneIdx = kotlin.math.floor(t.fromLanes).toInt() - 1
             addMergeArrow(track, b, arrowAt, laneIdx)
             addMergeArrow(track, b, arrowAt + 22.0, laneIdx)
+        }
+    }
+
+    /**
+     * v0.7.0: 비포장 노면의 바퀴 자욱 — 차선 대신 양쪽 바뀌 지나간 자리에
+     * 조금 더 어두운 흙띠를 깐다(모래는 음영이 더 진하게).
+     */
+    private fun addWheelRuts(track: Track, b: MeshBuilder, s1: Double, s2: Double, surf: com.highwaydash.app.route.RoadSurface) {
+        val base = when (surf) {
+            com.highwaydash.app.route.RoadSurface.SAND -> 0.80f
+            com.highwaydash.app.route.RoadSurface.GRAVEL -> 0.92f
+            else -> 0.86f
+        }
+        val rut = floatArrayOf(0.13f * base, 0.10f * base, 0.07f * base)
+        for (frac in doubleArrayOf(-0.55, -0.18, 0.18, 0.55)) {
+            val lat1 = track.halfWidthAt(s1) * frac
+            val lat2 = track.halfWidthAt(s2) * frac
+            addGroundBand(
+                track, b, s1, s2, lat1, 0.42,
+                paintY(track, s1, lat1, 0.006f), rut, GlFormat.FLAG_MATTE,
+            )
+            if (lat2 != lat1) { /* 두 폭이 달라지는 구간은 다음 타일이 이어 그린다 */ }
         }
     }
 
@@ -391,8 +454,9 @@ object SceneBuilder {
     /**
      * v0.6.0: 고속도로식 상단 안내판(게이트러리) — 1.4km 간격으로 차도 위를 가로지른다.
      * 기둥·가로보·녹색 안내판·흰 태두리로 원거리 스케일을 잡아 준다.
+     * v0.7.0: 판 위에 실제 노선·다음 목적지·남은 거리 문구를 텍스처로 올린다([buildSignPanels]).
      */
-    private fun buildGantries(track: Track, b: MeshBuilder) {
+    private fun buildGantries(track: Track, b: MeshBuilder, signs: MutableList<SignPlacement>) {
         var s = 700.0
         while (s < track.length - 100.0) {
             val half = track.halfWidthAt(s) + 1.6
@@ -424,8 +488,76 @@ object SceneBuilder {
             board(bw, bh, cy, 0.06f, floatArrayOf(0.035f, 0.20f, 0.10f), GlFormat.FLAG_EMISSIVE)
             board(bw, 0.05f, cy + bh, 0.05f, floatArrayOf(0.86f, 0.90f, 0.92f), GlFormat.FLAG_EMISSIVE)
             board(bw, 0.05f, cy - bh, 0.05f, floatArrayOf(0.86f, 0.90f, 0.92f), GlFormat.FLAG_EMISSIVE)
+
+            // v0.7.0: 실제 지역명이 적힌 판(그린 텍스처)을 앞면에 붙인다.
+            val spec = SignCopy.panelFor(track, s)
+            if (spec != null) {
+                addSignPanel(spec, bc, rt, f, bw * 0.97f, bh * 0.90f, 0.16f, signs)
+            }
             s += 1400.0
         }
+    }
+
+    /**
+     * v0.7.0: 오른쪽 어깨 이정표 — 2.2km 간격의 작은 초록판에 다음 목적지와 남은 거리를 적는다.
+     * 영문으로 치면 "다음 출구 3.2km" 표지와 같은 역할이다.
+     */
+    private fun buildDistanceMarkers(track: Track, b: MeshBuilder, signs: MutableList<SignPlacement>) {
+        var s = 1200.0
+        while (s < track.length - 200.0) {
+            val spec = SignCopy.markerFor(track, s)
+            if (spec != null) {
+                val half = track.halfWidthAt(s)
+                val base = world(track, s, half + 2.3, 0f)
+                b.box(base[0], 1.15f, base[2], 0.14f, 2.3f, 0.14f, STEEL[0], STEEL[1], STEEL[2])
+                val rt = right(track, s)
+                val f = forward(track, s)
+                val center = world(track, s, half + 2.3, 2.45f)
+                val pw = 1.55f
+                val ph = 0.52f
+                // 판 뒤면(얇은 판) — 앞면 텍스처 뒤에서 비치는 것을 막는다.
+                val backOff = 0.04f
+                b.quad(
+                    floatArrayOf(center[0] - rt[0] * pw + f[0] * backOff, 2.45f - ph, center[2] - rt[2] * pw + f[2] * backOff),
+                    floatArrayOf(center[0] + rt[0] * pw + f[0] * backOff, 2.45f - ph, center[2] + rt[2] * pw + f[2] * backOff),
+                    floatArrayOf(center[0] + rt[0] * pw + f[0] * backOff, 2.45f + ph, center[2] + rt[2] * pw + f[2] * backOff),
+                    floatArrayOf(center[0] - rt[0] * pw + f[0] * backOff, 2.45f + ph, center[2] - rt[2] * pw + f[2] * backOff),
+                    f[0], 0f, f[2], 0.10f, 0.30f, 0.16f, GlFormat.FLAG_MATTE,
+                )
+                addSignPanel(spec, center, rt, f, pw, ph * 0.92f, 0.09f, signs)
+            }
+            s += 2200.0
+        }
+    }
+
+    /** 안내판 앞면 네 꼭짓점을 만들어 [SignPlacement] 로 넘긴다. */
+    private fun addSignPanel(
+        spec: SignPanelSpec,
+        center: FloatArray,
+        rt: FloatArray,
+        f: FloatArray,
+        halfW: Float,
+        halfH: Float,
+        towardDriver: Float,
+        out: MutableList<SignPlacement>,
+    ) {
+        // 진행 방향(+f)의 반대쪽으로 밀어야 운전자(뒤에서 오는 쪽)에게 보인다.
+        val ox = -f[0] * towardDriver
+        val oz = -f[2] * towardDriver
+        val cx = center[0] + ox
+        val cz = center[2] + oz
+        val yc = center[1]
+        val p0 = floatArrayOf(cx - rt[0] * halfW, yc - halfH, cz - rt[2] * halfW)
+        val p1 = floatArrayOf(cx + rt[0] * halfW, yc - halfH, cz + rt[2] * halfW)
+        val p2 = floatArrayOf(cx + rt[0] * halfW, yc + halfH, cz + rt[2] * halfW)
+        val p3 = floatArrayOf(cx - rt[0] * halfW, yc + halfH, cz - rt[2] * halfW)
+        out.add(
+            SignPlacement(
+                spec = spec,
+                corners = arrayOf(p0, p1, p2, p3),
+                normal = floatArrayOf(-f[0], 0f, -f[2]),
+            )
+        )
     }
 
     private fun buildLaneSigns(track: Track, b: MeshBuilder) {
@@ -505,11 +637,14 @@ object SceneBuilder {
                 SceneryKind.FOREST -> buildForest(track, zone.fromS, zone.toS, zone.seed, b)
                 SceneryKind.MOUNTAIN -> {
                     buildForest(track, zone.fromS, zone.toS, zone.seed, b)
+                    buildCliffs(track, zone.fromS, zone.toS, zone.seed, b)
                     buildRidge(track, zone.fromS, zone.toS, zone.seed, 420.0, b)
                 }
                 SceneryKind.PLAIN -> buildPlain(track, zone.fromS, zone.toS, zone.seed, b)
-                SceneryKind.RIVER, SceneryKind.COAST ->
+                SceneryKind.RIVER ->
                     buildWater(track, zone.fromS, zone.toS, zone.waterSide, b)
+                SceneryKind.COAST ->
+                    buildCoast(track, zone.fromS, zone.toS, zone.waterSide, zone.seed, b)
                 SceneryKind.BRIDGE -> {
                     buildWater(track, zone.fromS, zone.toS, 2, b)
                     buildBridge(track, zone.fromS, zone.toS, zone.seed, b, glows)
@@ -646,9 +781,125 @@ object SceneBuilder {
                 val p = world(track, s, lat, 0f)
                 val h = (5.0 + r * 7.0).toFloat()
                 val color = if (i % 2 == 0) TREE else TREE_DARK
-                buildTree(b, p[0], p[2], h, (1.4 + r * 1.5).toFloat(), color)
+                // v0.7.0: 침엽수와 활엽수를 섞어 숲이 단조롭지 않게 한다.
+                if (r > 0.60) {
+                    buildBroadleaf(b, p[0], p[2], h * 0.92f, (1.6 + r * 1.9).toFloat(), color)
+                } else {
+                    buildTree(b, p[0], p[2], h, (1.4 + r * 1.5).toFloat(), color)
+                }
             }
-            s += 17.0
+            s += 22.0
+            i++
+        }
+    }
+
+    /**
+     * v0.7.0: 활엽수 — 줄기 위에 둥근 잎 풍성함을 두 개의 마름모 덩어리로 표현한다.
+     * 침엽수(원뿔 3단)와 실루엣이 달라 숲의 결이 살아난다.
+     */
+    private fun buildBroadleaf(b: MeshBuilder, x: Float, z: Float, height: Float, width: Float, color: FloatArray) {
+        cylinder(b, x, 0f, z, 0.22f, height * 0.55f, 0.12f, 6, TRUNK)
+        val cy = height * 0.66f
+        diamond(b, x, cy, z, width, height * 0.42f, color)
+        diamond(
+            b, x + width * 0.45f, cy - height * 0.10f, z + width * 0.35f,
+            width * 0.68f, height * 0.30f,
+            floatArrayOf(color[0] * 1.12f, color[1] * 1.10f, color[2] * 1.05f),
+        )
+        diamond(
+            b, x - width * 0.40f, cy - height * 0.13f, z - width * 0.30f,
+            width * 0.60f, height * 0.26f,
+            floatArrayOf(color[0] * 0.88f, color[1] * 0.92f, color[2] * 0.88f),
+        )
+    }
+
+    /** 8면 마름모 덩어리(활엽수 잎). */
+    private fun diamond(b: MeshBuilder, cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, color: FloatArray) {
+        val top = floatArrayOf(cx, cy + ry, cz)
+        val bottom = floatArrayOf(cx, cy - ry, cz)
+        val ring = Array(6) { k ->
+            val a = 2.0 * Math.PI * k / 6.0
+            floatArrayOf(cx + (cos(a) * rx).toFloat(), cy, cz + (sin(a) * rx).toFloat())
+        }
+        for (k in 0 until 6) {
+            val p0 = ring[k]
+            val p1 = ring[(k + 1) % 6]
+            val nx = (p0[0] + p1[0]) / 2f - cx
+            val nz = (p0[2] + p1[2]) / 2f - cz
+            b.triangle(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], top[0], top[1], top[2],
+                nx, ry * 0.7f, nz, color[0], color[1], color[2], GlFormat.FLAG_MATTE)
+            b.triangle(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], bottom[0], bottom[1], bottom[2],
+                nx, -ry * 0.5f, nz, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_MATTE)
+        }
+    }
+
+    /**
+     * v0.7.0: 해안 구간 — 바다·모래사장·파도(흰 거품선).
+     * 도로 오른쪽(또는 왼쪽)에 모래 띠를 깔고 그 너머로 수면이 이어진다.
+     */
+    private fun buildCoast(
+        track: Track,
+        from: Double,
+        to: Double,
+        waterSide: Int,
+        seed: Int,
+        b: MeshBuilder,
+    ) {
+        buildWater(track, from, to, waterSide, b)
+        if (waterSide == 0) return
+        val sides = if (waterSide == 2) intArrayOf(-1, 1) else intArrayOf(waterSide)
+        for (side in sides) {
+            var s = from
+            while (s < to) {
+                val s2 = (s + 40.0).coerceAtMost(to)
+                val h1 = track.halfWidthAt(s) + 1.8
+                val h2 = track.halfWidthAt(s2) + 1.8
+                // 모래사장(도로 어물에서 바다 쪽으로 넓어지는 띠)
+                val p0 = world(track, s, side * h1, 0.02f)
+                val p1 = world(track, s, side * (h1 + 9.5), 0.02f)
+                val p2 = world(track, s2, side * (h2 + 9.5), 0.02f)
+                val p3 = world(track, s2, side * h2, 0.02f)
+                b.quad(p0, p3, p2, p1, 0f, 1f, 0f, SAND_BEACH[0], SAND_BEACH[1], SAND_BEACH[2], GlFormat.FLAG_MATTE)
+                // 파도 거품선 — 40m 중 아래 16m 만 보이게 해 파도가 일렁이는 느낌을 준다.
+                val wavePhase = (s / 40.0).toInt()
+                if ((wavePhase + side + seed) % 3 != 0) {
+                    val f1 = world(track, s, side * (h1 + 9.6), 0.05f)
+                    val f2 = world(track, s, side * (h1 + 11.2), 0.05f)
+                    val f3 = world(track, s2, side * (h2 + 11.2), 0.05f)
+                    val f4 = world(track, s2, side * (h2 + 9.6), 0.05f)
+                    b.quad(f1, f4, f3, f2, 0f, 1f, 0f, FOAM[0], FOAM[1], FOAM[2], GlFormat.FLAG_EMISSIVE)
+                }
+                s = s2
+            }
+        }
+    }
+
+    /**
+     * v0.7.0: 산악 구간의 암벽 — 도로에서 120~200m 떨어진 곳에 솟은 바위 비탈을 세운다.
+     * 멀리 깔린 능선([buildRidge])만 있을 때보다 "산이 바로 옆에 있다"는 느낌을 준다.
+     */
+    private fun buildCliffs(track: Track, from: Double, to: Double, seed: Int, b: MeshBuilder) {
+        var s = from + 40.0
+        var i = 0
+        while (s < to) {
+            for (side in intArrayOf(-1, 1)) {
+                val r = SceneryHash.unit(seed + 211 + i * 7, side + 3)
+                if (r < 0.35) continue
+                val dist = 120.0 + r * 80.0
+                val lat = side * (track.halfWidthAt(s) + dist)
+                val p = world(track, s, lat, 0f)
+                val h = (24.0 + r * 46.0).toFloat()
+                val w = (14.0 + r * 20.0).toFloat()
+                val col = if (r > 0.65) ROCK_LIGHT else ROCK
+                val nx = -side * 0.6f
+                val tipX = p[0] + (SceneryHash.signed(seed + i, side) * w * 0.6).toFloat()
+                val tipZ = p[2] + (SceneryHash.signed(seed + i + 5, side) * w * 0.6).toFloat()
+                b.triangle(p[0] - w, 0f, p[2] - w * 0.5f, p[0] + w, 0f, p[2] - w * 0.5f, tipX, h, tipZ,
+                    nx, 0.35f, -0.5f, col[0], col[1], col[2], GlFormat.FLAG_MATTE)
+                b.triangle(p[0] - w, 0f, p[2] + w * 0.5f, p[0] + w, 0f, p[2] + w * 0.5f, tipX, h * 0.86f, tipZ,
+                    nx, 0.35f, 0.5f, col[0] * 0.9f, col[1] * 0.9f, col[2] * 0.9f, GlFormat.FLAG_MATTE)
+            }
+            s += 95.0
             i++
         }
     }
@@ -743,6 +994,13 @@ object SceneBuilder {
                 // 두 봉우리를 잇는 삼각형 지형
                 b.triangle(prev[0], 0f, prev[2], p[0], 0f, p[2], p[0], peak, p[2], 0f, 0.4f, -0.6f, MOUNTAIN[0], MOUNTAIN[1], MOUNTAIN[2], GlFormat.FLAG_MATTE)
                 b.triangle(prev[0], 0f, prev[2], p[0], peak, p[2], prev[0], prevPeak, prev[2], 0f, 0.4f, -0.6f, MOUNTAIN[0] * 1.2f, MOUNTAIN[1] * 1.2f, MOUNTAIN[2] * 1.2f, GlFormat.FLAG_MATTE)
+                // v0.7.0: 높은 봉우리에는 눈을 얹어 원경의 스케일을 살린다.
+                if (peak > 235f) {
+                    b.triangle(
+                        p[0] - 9f, peak - 16f, p[2], p[0] + 9f, peak - 16f, p[2], p[0], peak, p[2],
+                        0f, 0.6f, -0.8f, SNOW[0], SNOW[1], SNOW[2], GlFormat.FLAG_MATTE,
+                    )
+                }
             }
             prev = p
             prevPeak = peak

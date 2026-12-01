@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.highwaydash.app.audio.BgmPlayer
 import com.highwaydash.app.game.CarPalette
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.Decal
@@ -80,6 +81,7 @@ import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.game.formatTime
 import com.highwaydash.app.route.CourseSet
 import com.highwaydash.app.route.DifficultyGrade
+import com.highwaydash.app.route.DriveWorld
 import com.highwaydash.app.route.Place
 import com.highwaydash.app.route.PresetPlaces
 import com.highwaydash.app.route.RouteRepository
@@ -105,6 +107,11 @@ fun HighwayDashApp() {
     val store = remember { RecordStore(context) }
     val savedRouteStore = remember { SavedRouteStore(context) }
     val scope = rememberCoroutineScope()
+    // v0.7.0: 앱에 탑재한 드라이브 BGM 플레이어(화면을 떠나도 재생 상태를 유지한다).
+    val bgm = remember { BgmPlayer(context) }
+    DisposableEffect(Unit) {
+        onDispose { bgm.release() }
+    }
 
     var screen by remember { mutableStateOf(Screen.HOME) }
     var from by remember { mutableStateOf(PresetPlaces.byName("강남역") ?: PresetPlaces.list[0]) }
@@ -197,6 +204,8 @@ fun HighwayDashApp() {
             if (event == Lifecycle.Event.ON_STOP && screen == Screen.RACE) {
                 racePauseSignal++
             }
+            // v0.7.0: 앱이 화면에서 벗어나면 BGM 도 멈춘다(사용자가 다시 누를 때까지).
+            if (event == Lifecycle.Event.ON_STOP) bgm.pause()
             if (event == Lifecycle.Event.ON_RESUME) refreshDaily()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -296,6 +305,7 @@ fun HighwayDashApp() {
                         driver = driver,
                         tuning = tuning,
                         paint = paint,
+                        bgm = bgm,
                         coins = garage.coins,
                         tire = garage.tireFor(car.id),
                         bestGhost = store.bestGhost(track.id),
@@ -339,6 +349,7 @@ fun HighwayDashApp() {
                         driver = driver,
                         tuning = tuning,
                         paint = paint,
+                        bgm = bgm,
                         runKey = runKey,
                         tire = garage.tireFor(car.id),
                         stock = garage.ownedItems,
@@ -439,6 +450,15 @@ fun HighwayDashApp() {
                     if (target == SearchTarget.FROM) from = place else to = place
                     courseSet = null
                     searchTarget = null
+                },
+                // v0.7.0: 해외 드라이브 명소 — 출발·도착을 한 번에 정하고 바로 경로를 찾는다.
+                onPickSpot = { a, b ->
+                    from = a
+                    to = b
+                    courseSet = null
+                    searchTarget = null
+                    leaveDaily()
+                    loadCourses()
                 },
                 onDismiss = { searchTarget = null },
             )
@@ -594,7 +614,7 @@ private fun HomeScreen(
                 Column(Modifier.weight(1f)) {
                     Text("하이웨이 대시", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Hd.Text)
                     Text(
-                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.5.0",
+                        "실제 도로·실제 차선 · OpenGL 3D 레이싱 · v0.7.0",
                         fontSize = 12.sp,
                         color = Hd.Muted,
                     )
@@ -1001,6 +1021,8 @@ private fun PrepScreen(
     driver: DriverSpec,
     tuning: Tuning,
     paint: PaintSpec,
+    /** v0.7.0: 드라이브 BGM 플레이어. */
+    bgm: BgmPlayer? = null,
     coins: Int,
     tire: TireType,
     bestGhost: GhostRun?,
@@ -1127,6 +1149,11 @@ private fun PrepScreen(
                     fontWeight = FontWeight.Bold,
                 )
             }
+        }
+
+        // ---- v0.7.0 드라이브 BGM (5곡 선택·셔플)
+        if (bgm != null) {
+            BgmPanel(bgm)
         }
 
         // 02 드라이버 · 차고
@@ -1425,12 +1452,15 @@ private fun SearchOverlay(
     current: Place,
     repo: RouteRepository,
     onPick: (Place) -> Unit,
+    onPickSpot: (Place, Place) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // v0.7.0: 국가 필터 — 전 세계(국가 무관) 또는 특정 국가 안에서만 찾는다.
+    var country by remember { mutableStateOf(DriveWorld.allCountries) }
     val scope = rememberCoroutineScope()
 
     fun search() {
@@ -1438,7 +1468,7 @@ private fun SearchOverlay(
         loading = true
         failed = false
         scope.launch {
-            val r = runCatching { repo.searchPlaces(query) }.getOrNull()
+            val r = runCatching { repo.searchPlaces(query, country.code) }.getOrNull()
             failed = r == null
             results = r ?: emptyList()
             loading = false
@@ -1453,12 +1483,33 @@ private fun SearchOverlay(
             }
             Spacer(Modifier.height(6.dp))
             Text("현재: ${current.name}", color = Hd.Muted, fontSize = 12.sp)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
+            // ---- 국가 선택 (전 세계 + 주요 국가)
+            Text("검색 국가", color = Hd.Cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                item {
+                    CountryChip(DriveWorld.allCountries.label, country.code == null) {
+                        country = DriveWorld.allCountries
+                    }
+                }
+                items(DriveWorld.countries) { c ->
+                    CountryChip(c.label, country.code == c.code) { country = c }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("지명·주소로 검색 (예: 수원역, 판교 IC)", color = Hd.Muted, fontSize = 14.sp) },
+                placeholder = {
+                    Text(
+                        if (country.code == null) "도시·지명 검색 (예: 교토, Nice, Amalfi)"
+                        else "${country.name} 안에서 검색 (예: 도쿄, 오사카)",
+                        color = Hd.Muted,
+                        fontSize = 14.sp,
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { search() }),
@@ -1474,7 +1525,7 @@ private fun SearchOverlay(
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryButton(
-                    text = if (loading) "검색 중…" else "검색",
+                    text = if (loading) "검색 중…" else if (country.code == null) "🌏 전 세계 검색" else "${country.flag} ${country.name} 검색",
                     onClick = { search() },
                     enabled = !loading && query.isNotBlank(),
                     modifier = Modifier.weight(1f),
@@ -1490,9 +1541,25 @@ private fun SearchOverlay(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (results.isNotEmpty()) {
-                    item { Text("검색 결과", color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    item {
+                        Text(
+                            "검색 결과 · ${if (country.code == null) "전 세계" else country.name}",
+                            color = Hd.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
                     items(results) { p ->
                         PlaceResultRow(p) { onPick(p) }
+                    }
+                }
+                // v0.7.0: 해외 인기 드라이브 명소 프리셋(국가를 고르면 그 나라만)
+                val spots = DriveWorld.spots.filter { country.code == null || it.countryCode == country.code }
+                if (spots.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(4.dp))
+                        Text("🌏 해외 드라이브 명소", color = Hd.Violet, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    items(spots) { spot ->
+                        DriveSpotRow(spot) { onPickSpot(spot.from, spot.to) }
                     }
                 }
                 item { Text("빠른 선택", color = Hd.Muted, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
@@ -1501,6 +1568,50 @@ private fun SearchOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CountryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Hd.Cyan.copy(alpha = 0.20f) else Hd.Surface2)
+            .border(1.dp, if (selected) Hd.Cyan else Hd.Stroke, RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+    ) {
+        Text(
+            label,
+            color = if (selected) Hd.Cyan else Hd.Text,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DriveSpotRow(spot: com.highwaydash.app.route.DriveSpot, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Hd.Surface)
+            .border(1.dp, Hd.Violet.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(spot.name, color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "${spot.country} · ${spot.from.name} → ${spot.to.name}",
+                color = Hd.Violet, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            )
+            Text(spot.note, color = Hd.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text("코스", color = Hd.Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1518,8 +1629,8 @@ private fun PlaceResultRow(place: Place, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(place.name, color = Hd.Text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            if (place.detail.isNotBlank()) {
-                Text(place.detail, color = Hd.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (place.displayDetail.isNotBlank()) {
+                Text(place.displayDetail, color = Hd.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Text("선택", color = Hd.Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)

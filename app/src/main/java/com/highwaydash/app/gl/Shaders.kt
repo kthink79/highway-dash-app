@@ -200,8 +200,35 @@ object Shaders {
         }
     """
 
-    const val SKY_VS = """
-        uniform vec3 uHorizon;
+    /**
+     * v0.7.0: 안내판 텍스트 — 미리 그려 둔 아틀라스 비트맵을 그대로 붙인다.
+     * 조명·안개를 계산하지 않으므로 먼 판에서도 글자가 뭉개지지 않고,
+     * 알파 혼합으로 판 색과 자연스럽게 겹친다.
+     */
+    const val TEXT_VS = """
+        uniform mat4 uMVP;
+        attribute vec3 aPos;
+        attribute vec2 aUv;
+        varying vec2 vUv;
+        void main() {
+            vUv = aUv;
+            gl_Position = uMVP * vec4(aPos, 1.0);
+        }
+    """
+
+    const val TEXT_FS = """
+        precision mediump float;
+        uniform sampler2D uTex;
+        uniform float uAlpha;
+        varying vec2 vUv;
+        void main() {
+            vec4 c = texture2D(uTex, vUv);
+            if (c.a < 0.02) discard;
+            gl_FragColor = vec4(c.rgb, c.a * uAlpha);
+        }
+    """
+
+    const val SKY_VS = """        uniform vec3 uHorizon;
         attribute vec3 aPos;
         varying vec3 vNd;
         void main() {

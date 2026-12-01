@@ -40,21 +40,37 @@ class RouteRepository {
         cache.clear()
     }
 
-    suspend fun searchPlaces(query: String): List<Place> = withContext(Dispatchers.IO) {
+    suspend fun searchPlaces(query: String, countryCode: String? = null): List<Place> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
-        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=ko&q=" +
-            URLEncoder.encode(q, "UTF-8")
-        val body = httpGet(url, userAgent = USER_AGENT) ?: return@withContext emptyList()
+        val body = httpGet(nominatimUrl(q, countryCode), userAgent = USER_AGENT) ?: return@withContext emptyList()
         val arr = runCatching { org.json.JSONArray(body) }.getOrNull() ?: return@withContext emptyList()
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val name = o.optString("name").ifBlank { o.optString("display_name").substringBefore(',') }
+            val display = o.optString("display_name")
+            val name = o.optString("name").ifBlank { display.substringBefore(',') }
             val lat = o.optString("lat").toDoubleOrNull() ?: return@mapNotNull null
             val lon = o.optString("lon").toDoubleOrNull() ?: return@mapNotNull null
-            val display = o.optString("display_name")
-            Place(name = name, lat = lat, lon = lon, detail = display.substringAfter(',', "").trim().take(40))
+            val addr = o.optJSONObject("address")
+            val country = addr?.optString("country").orEmpty()
+            val region = firstOf(addr, "state", "province", "region", "state_district", "county")
+            val city = firstOf(addr, "city", "town", "village", "municipality", "hamlet", "suburb")
+            val detail = listOf(region, city)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+                .ifBlank { display.substringAfter(',', "").trim().take(40) }
+            Place(name = name, lat = lat, lon = lon, detail = detail, country = country)
         }
+    }
+
+    private fun firstOf(addr: JSONObject?, vararg keys: String): String {
+        if (addr == null) return ""
+        for (k in keys) {
+            val v = addr.optString(k).trim()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
     }
 
     /**
@@ -102,7 +118,6 @@ class RouteRepository {
     suspend fun findCourses(route: SavedRoute): CourseSet = findCourses(route.from, route.to)
 
     // ------------------------------------------------------------------ OSRM
-
     private suspend fun fetchLive(from: Place, to: Place): List<RouteGeometry> {
         val base = requestRoutes(listOf(from.point, to.point), alternatives = true)
         if (base.isEmpty()) return emptyList()
@@ -129,6 +144,11 @@ class RouteRepository {
         // 모든 대안 코스에 비율로 나눠 넣는다. 실패하면 OSRM 속도 추정값을 그대로 쓴다.
         val osm = runCatching { fetchLaneTags(base.first()) }.getOrDefault(emptyList())
 
+        // ---- v0.7.0: 경로 주변 실제 지형(산·숲·해변·호수)과 노면(surface) 태그
+        // Overpass 한 번으로 회랑 주변 태그를 모아 3D 배경·비포장 구간에 쓴다.
+        val terrain = runCatching { fetchTerrain(base.first()) }.getOrNull()
+            ?: OsmTerrainData(emptyList(), emptyList())
+
         return list
             .sortedBy { it.distanceMeters }
             .take(3)
@@ -138,6 +158,8 @@ class RouteRepository {
                     id = "live-${from.name}-${to.name}#${index + 1}",
                     label = "코스 ${index + 1}",
                     laneSamples = merged,
+                    terrainSamples = terrain.samples,
+                    surfaceSamples = terrain.surfaces,
                 )
             }
     }
@@ -301,6 +323,8 @@ class RouteRepository {
                     meanSpeedKmh = meanSpeed,
                     source = RouteSource.LIVE,
                     laneSamples = laneSamplesFromSteps(route),
+                    roadName = roadNameFrom(route),
+                    signposts = signpostsFrom(route),
                 )
             )
         }
@@ -327,6 +351,246 @@ class RouteRepository {
         }
         if (sumW <= 0.0) return 55.0
         return (sum / sumW) * 3.6
+    }
+
+    /**
+     * v0.7.0: OSRM step 의 `name`/`ref` 로 실제 노선명을 고른다.
+     * 이름은 주행 거리로 가중해 가장 많이 달린 도로를 고른다(잠깐 진입한 램프 이름에 끌리지 않게).
+     */
+    private fun roadNameFrom(route: JSONObject): String {
+        val legs = route.optJSONArray("legs") ?: return ""
+        val weight = HashMap<String, Double>()
+        val refWeight = HashMap<String, Double>()
+        for (l in 0 until legs.length()) {
+            val leg = legs.optJSONObject(l) ?: continue
+            val steps = leg.optJSONArray("steps") ?: continue
+            for (s in 0 until steps.length()) {
+                val step = steps.optJSONObject(s) ?: continue
+                val dist = step.optDouble("distance", 0.0).coerceAtLeast(0.0)
+                val name = step.optString("name").trim()
+                val ref = step.optString("ref").trim()
+                if (name.length >= 2) weight[name] = (weight[name] ?: 0.0) + dist
+                if (ref.length >= 1) refWeight[ref] = (refWeight[ref] ?: 0.0) + dist
+            }
+        }
+        weight.maxByOrNull { it.value }?.takeIf { it.value > 0.0 }?.let { return it.key.take(20) }
+        refWeight.maxByOrNull { it.value }?.let { (ref, _) ->
+            return if (ref.all { c -> c.isDigit() }) "국도 ${ref}호선" else ref.take(20)
+        }
+        return ""
+    }
+
+    /**
+     * v0.7.0: OSRM step 에서 안내판용 표지(IC·JC·요금소·휴게소·주요 도로)를 뽑는다.
+     * 같은 표지가 이어지면 건너뛰우고, 800m 이상 떨어진 것만 남긴다.
+     */
+    private fun signpostsFrom(route: JSONObject): List<Signpost> {
+        val legs = route.optJSONArray("legs") ?: return emptyList()
+        val out = ArrayList<Signpost>()
+        var cum = 0.0
+        var prevRef = ""
+        for (l in 0 until legs.length()) {
+            val leg = legs.optJSONObject(l) ?: continue
+            val steps = leg.optJSONArray("steps") ?: continue
+            for (s in 0 until steps.length()) {
+                val step = steps.optJSONObject(s) ?: continue
+                val dist = step.optDouble("distance", 0.0).coerceAtLeast(0.0)
+                val name = step.optString("name").trim()
+                val ref = step.optString("ref").trim()
+                val kind = signKindOf(name, ref)
+                val changedRef = ref.isNotBlank() && ref != prevRef
+                val farEnough = out.isEmpty() || cum - out.last().s > 800.0
+                val hasText = name.isNotBlank() || ref.isNotBlank()
+                if (kind != null && hasText && (changedRef || farEnough)) {
+                    // 이름이 없으면 노선 번호를 제목으로 쓴다(예: "48번 국도").
+                    val title = name.ifBlank {
+                        if (ref.all { c -> c.isDigit() }) "${ref}번 국도" else ref
+                    }
+                    out.add(Signpost(cum, title.take(18), ref.take(12), kind))
+                }
+                if (ref.isNotBlank()) prevRef = ref
+                cum += dist
+            }
+        }
+        // 출발·도착 바로 앞은 표지에서 벗어나므로, 너무 끝에 붙은 것은 뺀다.
+        val total = cum
+        return out
+            .filter { it.s > 200.0 && it.s < total - 200.0 }
+            .take(14)
+    }
+
+    private fun signKindOf(name: String, ref: String): SignKind? {
+        if (name.contains("요금소") || name.contains("TG") || name.contains("톨게이트")) return SignKind.TOLLGATE
+        if (name.contains("휴게소") || name.contains("SA")) return SignKind.REST
+        if (name.contains("IC") || name.contains("JC") || name.contains("나들목") ||
+            name.contains("분기") || name.contains("교차로")
+        ) return SignKind.JUNCTION
+        return if (name.isNotBlank() || ref.isNotBlank()) SignKind.DESTINATION else null
+    }
+
+    // ------------------------------------------------------------------ OSM 지형·노면
+
+    private data class OsmTerrainData(
+        val samples: List<TerrainSample>,
+        val surfaces: List<SurfaceSample>,
+    )
+
+    /**
+     * v0.7.0: 경로 회랑 주변의 OSM `natural`·`landuse`·`water`·`surface` 태그를 한 번에 읽는다.
+     *
+     * 지형은 way 중심점으로 종류만 받고, 표면(surface)은 실제 way 형상이 필요해
+     * 따로 `out geom` 으로 받아 경로와 가까운 구간을 비포장으로 표시한다.
+     * 실패하면 빈 결과를 돌려 기존 추정이 그대로 쓰이게 한다.
+     */
+    private suspend fun fetchTerrain(route: RouteGeometry): OsmTerrainData {
+        val pts = route.points
+        if (pts.size < 2) return OsmTerrainData(emptyList(), emptyList())
+        val probes = min(14, pts.size)
+        val coords = (0 until probes).joinToString(",") { k ->
+            val p = pts[(pts.size - 1) * k / (probes - 1)]
+            NumFmt.fixed(p.lat, 4) + "," + NumFmt.fixed(p.lon, 4)
+        }
+        val around = "way(around:700,$coords)"
+        // 지형(natural/landuse/water)은 way 중심점만 있으면 되고,
+        // 노면(highway+surface)은 실제 형상이 필요해 두 번에 나눠 받는다.
+        val shapeQuery = "[out:json][timeout:10];(" +
+            "$around[natural];$around[landuse];$around[water];" +
+            ");out center 160;"
+        val surfaceQuery = "[out:json][timeout:10];" +
+            "$around[highway][surface];out geom 80;"
+        val shapeBody = overpass(shapeQuery) ?: return OsmTerrainData(emptyList(), emptyList())
+        val surfaceBody = overpass(surfaceQuery)
+
+        val elements = runCatching { JSONObject(shapeBody).optJSONArray("elements") }.getOrNull()
+            ?: return OsmTerrainData(emptyList(), emptyList())
+
+        val rawTerrain = ArrayList<TerrainSample>()
+        val surfaces = ArrayList<SurfaceSample>()
+        for (i in 0 until elements.length()) {
+            val el = elements.optJSONObject(i) ?: continue
+            val tags = el.optJSONObject("tags") ?: continue
+            val kind = OsmTerrain.kindOf(
+                natural = tags.optString("natural").ifBlank { null },
+                landuse = tags.optString("landuse").ifBlank { null },
+                water = tags.optString("water").ifBlank { null },
+            ) ?: continue
+            val center = el.optJSONObject("center") ?: continue
+            val lat = center.optDouble("lat", Double.NaN)
+            val lon = center.optDouble("lon", Double.NaN)
+            if (lat.isNaN() || lon.isNaN()) continue
+            val idx = nearestIndex(pts, lat, lon)
+            val s = route.distanceMeters * idx / (pts.size - 1).coerceAtLeast(1)
+            val waterSide = if (kind == SceneryKind.COAST || kind == SceneryKind.RIVER) {
+                sideOf(pts, idx, lat, lon)
+            } else 0
+            rawTerrain.add(TerrainSample(s, kind, waterSide))
+        }
+
+        // ---- 노면: way 형상을 경로에 투영해 구간 [minS, maxS] 를 잡는다.
+        val surfElements = surfaceBody?.let {
+            runCatching { JSONObject(it).optJSONArray("elements") }.getOrNull()
+        }
+        if (surfElements != null) {
+            for (i in 0 until surfElements.length()) {
+                val el = surfElements.optJSONObject(i) ?: continue
+                val tags = el.optJSONObject("tags") ?: continue
+                val surface = RoadSurface.fromTag(tags.optString("surface")) ?: continue
+                if (!surface.unpaved) continue
+                val geom = el.optJSONArray("geometry") ?: continue
+                var minS = Double.MAX_VALUE
+                var maxS = -1.0
+                for (g in 0 until geom.length()) {
+                    val node = geom.optJSONObject(g) ?: continue
+                    val lat = node.optDouble("lat", Double.NaN)
+                    val lon = node.optDouble("lon", Double.NaN)
+                    if (lat.isNaN() || lon.isNaN()) continue
+                    val idx = nearestIndex(pts, lat, lon)
+                    val s = route.distanceMeters * idx / (pts.size - 1).coerceAtLeast(1)
+                    if (s < minS) minS = s
+                    if (s > maxS) maxS = s
+                }
+                if (maxS > minS) {
+                    surfaces.add(SurfaceSample(minS, surface))
+                    // way 가 끝나는 지점에서 다시 포장으로 돌아온다.
+                    surfaces.add(SurfaceSample(maxS + 30.0, RoadSurface.PAVED))
+                }
+            }
+        }
+        return OsmTerrainData(compressTerrain(rawTerrain), surfaces.sortedBy { it.s })
+    }
+
+    private suspend fun overpass(query: String): String? {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        // v0.7.0: 공용 Overpass 는 시간대에 따라 한 곳이 몰린다. 가벼운 미러를 먼저 두고
+        // 실패하면 본서버로 넘어간다(둘 다 실패하면 지형 추정으로 돌아간다).
+        for (base in OVERPASS_ENDPOINTS) {
+            val body = httpGet("$base?data=$encoded", USER_AGENT, connectMs = 2500, readMs = 8000)
+            if (body != null && body.contains("\"elements\"")) return body
+        }
+        return null
+    }
+
+    /** 경로 점 중 (lat,lon) 과 가장 가까운 인덱스를 찾는다(성긴 격자 탐색). */
+    private fun nearestIndex(pts: List<GeoPoint>, lat: Double, lon: Double): Int {
+        var bestIdx = 0
+        var bestD = Double.MAX_VALUE
+        val cosLat = cos(Math.toRadians(lat))
+        // 4칸 건너 보며 후보를 찾고 주변을 다시 본다(수천 점에서도 빠르다).
+        var i = 0
+        while (i < pts.size) {
+            val dx = (pts[i].lon - lon) * cosLat
+            val dy = pts[i].lat - lat
+            val d = dx * dx + dy * dy
+            if (d < bestD) {
+                bestD = d
+                bestIdx = i
+            }
+            i += 4
+        }
+        val lo = (bestIdx - 6).coerceAtLeast(0)
+        val hi = (bestIdx + 6).coerceAtMost(pts.size - 1)
+        for (j in lo..hi) {
+            val dx = (pts[j].lon - lon) * cosLat
+            val dy = pts[j].lat - lat
+            val d = dx * dx + dy * dy
+            if (d < bestD) {
+                bestD = d
+                bestIdx = j
+            }
+        }
+        return bestIdx
+    }
+
+    /** 경로 진행 방향 기준으로 대상이 오른쪽(+1)인지 왼쪽(-1)인지. */
+    private fun sideOf(pts: List<GeoPoint>, idx: Int, lat: Double, lon: Double): Int {
+        val a = pts[(idx - 1).coerceAtLeast(0)]
+        val b = pts[(idx + 1).coerceAtMost(pts.size - 1)]
+        val cosLat = cos(Math.toRadians(lat))
+        val fx = (b.lon - a.lon) * cosLat
+        val fy = b.lat - a.lat
+        val vx = (lon - pts[idx].lon) * cosLat
+        val vy = lat - pts[idx].lat
+        // 오른쪽 벡터 = (fy, -fx)
+        val dot = vx * fy - vy * fx
+        return if (dot >= 0.0) 1 else -1
+    }
+
+    /**
+     * 같은 지형 표본이 350m 안에서 이어지면 하나로 합치고, 가까운 표지(150m)는 하나만 남긴다.
+     * OSM 은 같은 숲을 여러 way 로 나눠 두기도 해서, 그대로 쓰면 3D 배경이 잘게 나뉜다.
+     */
+    private fun compressTerrain(samples: List<TerrainSample>): List<TerrainSample> {
+        if (samples.isEmpty()) return emptyList()
+        val sorted = samples.sortedBy { it.s }
+        val out = ArrayList<TerrainSample>()
+        for (smp in sorted) {
+            val last = out.lastOrNull()
+            if (last != null && last.kind == smp.kind && last.waterSide == smp.waterSide &&
+                smp.s - last.s < 350.0
+            ) continue
+            out.add(smp)
+        }
+        return out
     }
 
     /** a→b 진행 방향의 왼쪽(또는 오른쪽)으로 km 만큼 떨어진 지점. */
@@ -381,6 +645,25 @@ class RouteRepository {
     private fun Double.round5(): String = NumFmt.fixed(this, 5)
 
     companion object {
-        const val USER_AGENT = "HighwayDash/0.6.0 (Android; kthink79@gmail.com)"
+        const val USER_AGENT = "HighwayDash/0.7.0 (Android; kthink79@gmail.com)"
+
+        /** v0.7.0: OSM 지형·노면 조회용 Overpass 서버(전 세계 데이터를 가진 곳). */
+        private val OVERPASS_ENDPOINTS = listOf(
+            "https://overpass.openstreetmap.fr/api/interpreter",
+            "https://overpass-api.de/api/interpreter",
+        )
+
+        /**
+         * v0.7.0: Nominatim 검색 URL. [countryCode] 가 2글자 ISO 코드면 그 나라 안에서만 찾는다.
+         * null/빈 값이면 전 세계 도시를 함께 검색한다.
+         */
+        fun nominatimUrl(query: String, countryCode: String?, limit: Int = 10): String {
+            val q = URLEncoder.encode(query.trim(), "UTF-8")
+            val cc = countryCode?.trim()?.lowercase()?.takeIf { it.length == 2 }
+            return "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1" +
+                "&limit=$limit&accept-language=ko" +
+                (if (cc != null) "&countrycodes=$cc" else "") +
+                "&q=$q"
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.highwaydash.app.game
 
+import com.highwaydash.app.route.RoadSurface
 import com.highwaydash.app.route.Track
 import java.util.Random
 import kotlin.math.PI
@@ -240,6 +241,13 @@ class RaceSim(
     val snowTireActive: Boolean
         get() = snowTireTimer > 0.0 || tire == TireType.SNOW
 
+    /** v0.7.0: 지금 달리는 노면(OSM surface). */
+    val surfaceNow: RoadSurface
+        get() = track.surfaceAt(s)
+
+    /** v0.7.0: 지금 비포장 구간인지(HUD 배지·흔들림에 쓴다). */
+    val unpavedNow: Boolean get() = surfaceNow.unpaved
+
     /**
      * 드라이버 패시브·타이어까지 반영한 현재 노면 접지력. 테스트·HUD 검증용.
      * 스노우 타이어는 눈·비·강풍의 노면 패널티를 없앤다.
@@ -256,7 +264,7 @@ class RaceSim(
             }
             return surface * car.handling * car.grip *
                 (1.0 + driver.gripBonusFor(w)) *
-                TireMath.handlingMul(tire, w)
+                TireMath.handlingMul(tire, w) * surfaceNow.grip
         }
 
     var status: RaceStatus = RaceStatus.RUNNING
@@ -382,6 +390,8 @@ class RaceSim(
 
     // ------------------------------------------------------------------ 진행
 
+    private var surfaceSpanIndex = -1
+
     fun step(dt: Double, input: Input = Input()) {
         if (dt <= 0.0) return
         shake = max(0.0, shake - dt * 4.0)
@@ -426,6 +436,23 @@ class RaceSim(
 
         // ---- 종방향 (자동 가속 + 브레이크/니트로)
         var vMax = car.topSpeedMps
+        // v0.7.0: 비포장 구간은 낼 수 있는 최고 속도가 낮고 차체가 계속 흔들린다.
+        val surf = surfaceNow
+        if (surf.unpaved) {
+            vMax *= surf.speedFactor
+            shake = max(shake, (0.06 + (speed / 90.0) * 0.16).coerceAtMost(0.30))
+        }
+        val span = track.surfaceSpanAt(s)
+        val spanIdx = if (span == null) -1 else track.surfaces.indexOf(span)
+        if (spanIdx != surfaceSpanIndex) {
+            surfaceSpanIndex = spanIdx
+            if (span != null) {
+                event(
+                    EventKind.HAZARD,
+                    "${span.surface.icon} ${span.surface.label} 구간 · ${(span.length / 1000.0 * 10).roundToInt() / 10.0}km · 감속하세요",
+                )
+            }
+        }
         nitroActive = input.nitro && nitro > 0.001 && speed > 4.0
         if (nitroActive) {
             nitro = max(0.0, nitro - dt * 0.34 * car.nitroDrain)

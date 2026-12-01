@@ -12,8 +12,8 @@ android {
         applicationId = "com.highwaydash.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.6.0"
+        versionCode = 14
+        versionName = "0.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -57,6 +57,12 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // v0.7.0: BGM 5곡(mp3, 약 21MB)을 assets 에 넣는다. mp3 는 압축 저장하면
+    // assets.openFd() 로 바로 재생할 수 없으므로 무압축으로 포장한다.
+    androidResources {
+        noCompress += listOf("mp3")
     }
 
     testOptions {

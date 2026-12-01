@@ -2,6 +2,7 @@ package com.highwaydash.app.gl
 
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.util.Log
 import com.highwaydash.app.game.CarSpec
@@ -99,9 +100,13 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private var litProgram: GlProgram? = null
     private var glowProgram: GlProgram? = null
     private var skyProgram: GlProgram? = null
+    /** v0.7.0: 안내판 텍스처(지역명 글자)를 그리는 프로그램. */
+    private var textProgram: GlProgram? = null
 
     private var sky: SkyMesh? = null
     private var scene: SceneBuilder.Scene? = null
+    /** v0.7.0: 아틀라스 페이지별 텍스처 + 안내판 메시. */
+    private var signBatches: List<SignBatch> = emptyList()
     private var playerMesh: GlMesh? = null
     private var ghostMesh: GlMesh? = null
     private var ghostCarId: String? = null
@@ -178,6 +183,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             litProgram = GlProgram(Shaders.LIT_VS, Shaders.LIT_FS)
             glowProgram = GlProgram(Shaders.GLOW_VS, Shaders.GLOW_FS)
             skyProgram = GlProgram(Shaders.SKY_VS, Shaders.SKY_FS)
+            textProgram = GlProgram(Shaders.TEXT_VS, Shaders.TEXT_FS)
             sky = SkyMesh().also { it.upload() }
             groundMesh = GlMesh(groundVertices()).also { it.upload() }
             playerMesh = buildPlayerMesh()
@@ -329,6 +335,9 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         scene?.road?.draw(p)
         scene?.scenery?.draw(p)
 
+        // ---- v0.7.0 안내판 글자(실제 노선·목적지·남은 거리)
+        drawSignText()
+
         // ---- v0.6.0 차량 접지 그림자(아메비언트 오클루전) — 차체가 노면에 붙어 보이게 한다
         drawContactShadows(p, t, st, playerX, playerZ, h)
 
@@ -469,7 +478,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         val old = scene
         // 정적 장면은 build() 만으로는 GPU 버퍼가 없어 아무것도 그려지지 않는다.
         // 반드시 upload() 까지 호출해 도로·경치·정적 빛무리를 VBO 에 올린다.
-        scene = SceneBuilder.build(t, t.scenery).also { it.upload() }
+        scene = SceneBuilder.build(t, t.scenery).also {
+            it.upload()
+            buildSignText(it.signage)
+        }
         old?.release()
         playerMesh?.release()
         playerMesh = buildPlayerMesh()
@@ -477,6 +489,86 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         ghostMesh = null
         ghostCarId = null
         playerDirty = false
+    }
+
+    // ---------------------------------------------------------------- 안내판 글자
+
+    /** 아틀라스 한 페이지의 텍스처와 그 판들의 메시. */
+    private class SignBatch(val textureId: Int, val mesh: TextMesh)
+
+    /**
+     * v0.7.0: 안내판 문구를 한 장(또는 여러 장)의 아틀라스에 그리고 GPU 텍스처로 올린다.
+     * 판이 없거나 그리기에 실패하면 조용히 건너뜤다(안내판 배경은 그대로 보인다).
+     */
+    private fun buildSignText(placements: List<SignPlacement>) {
+        releaseSignText()
+        if (placements.isEmpty()) return
+        try {
+            val pages = SignAtlasBuilder.build(placements.map { it.spec })
+            val batches = ArrayList<SignBatch>(pages.size)
+            for (page in pages) {
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, page.bitmap, 0)
+                page.bitmap.recycle()
+
+                val builder = TextMeshBuilder(256 * TextMeshBuilder.FLOATS)
+                for (pl in placements) {
+                    val cell = page.cells[pl.spec.key] ?: continue
+                    val c = pl.corners
+                    builder.panel(c[0], c[1], c[2], c[3], cell[0], cell[2], cell[1], cell[3])
+                }
+                if (builder.vertexCount > 0) {
+                    val mesh = TextMesh(builder.build()).also { it.upload() }
+                    batches.add(SignBatch(ids[0], mesh))
+                } else {
+                    GLES20.glDeleteTextures(1, ids, 0)
+                }
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            }
+            signBatches = batches
+        } catch (t: Throwable) {
+            Log.e(TAG, "안내판 텍스처 생성 실패 — 판 배경만 그립니다", t)
+            releaseSignText()
+        }
+    }
+
+    private fun releaseSignText() {
+        for (b in signBatches) {
+            b.mesh.release()
+            if (b.textureId != 0) GLES20.glDeleteTextures(1, intArrayOf(b.textureId), 0)
+        }
+        signBatches = emptyList()
+    }
+
+    /** 텍스처를 바인딩해 판 판면을 그린다(깊이 테스트는 유지, 깊이 쓰기는 꺼서 겹침 방지). */
+    private fun drawSignText() {
+        if (signBatches.isEmpty()) return
+        val tp = textProgram ?: return
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        // 16-bit 깊이 버퍼에서 판면과 글자가 같은 위치일 때 깜박이지 않게 오프셋을 준다.
+        GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
+        GLES20.glPolygonOffset(-1.0f, -6.0f)
+        tp.use()
+        GLES20.glUniformMatrix4fv(tp.uniform("uMVP"), 1, false, vp, 0)
+        GLES20.glUniform1i(tp.uniform("uTex"), 0)
+        GLES20.glUniform1f(tp.uniform("uAlpha"), 1f)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        for (b in signBatches) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, b.textureId)
+            b.mesh.draw(tp)
+        }
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private fun buildPlayerMesh(): GlMesh? {
@@ -617,6 +709,30 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             b.radialQuad(p0, p1, p2, p3, gc.red, gc.green, gc.blue, 0.62f)
             val halo = wp(0.0, 0.10f, 0.0)
             glowBillboard(b, halo[0], halo[1], halo[2], 1.9f, gc.red, gc.green, gc.blue, 0.24f)
+        }
+
+        // v0.7.0: 비포장 구간 흙먼지 — 바뀌 뒤에서 올라와 퍼지는 무딘 색 입자.
+        // 노면 종류에 따라 색이 다르고(모래는 밝고 자갈은 회색), 속도가 높을수록 짙다.
+        val surface = t.surfaceAt(st.s)
+        if (surface.unpaved && st.speedKmh > 6.0) {
+            val strength = (st.speedKmh / 130.0).coerceIn(0.0, 1.0).toFloat()
+            val dust = when (surface) {
+                com.highwaydash.app.route.RoadSurface.SAND -> floatArrayOf(0.78f, 0.68f, 0.46f)
+                com.highwaydash.app.route.RoadSurface.GRAVEL -> floatArrayOf(0.58f, 0.55f, 0.50f)
+                else -> floatArrayOf(0.64f, 0.48f, 0.28f)
+            }
+            for (side in intArrayOf(-1, 1)) {
+                for (k in 0..2) {
+                    val phase = ((st.elapsed * 2.6 + k * 0.37 + if (side > 0) 0.19 else 0.0) % 1.0)
+                    val back = l / 2 + 0.6 + phase * 3.4
+                    val spread = 0.25 + phase * 1.5
+                    val p = wp(side * (w / 2 - 0.2) + side * spread * 0.5, 0.18f + (phase * 0.9).toFloat(), -back)
+                    val alpha = (0.26f * strength * (1.0 - phase * 0.7)).toFloat()
+                    if (alpha > 0.01f) {
+                        glowBillboard(b, p[0], p[1], p[2], 0.45f + (phase * 1.2).toFloat(), dust[0], dust[1], dust[2], alpha)
+                    }
+                }
+            }
         }
 
         // 니트로 화염(끝으로 사라지는 원뿔형 불꽃)

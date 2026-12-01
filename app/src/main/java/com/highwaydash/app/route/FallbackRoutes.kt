@@ -31,6 +31,27 @@ object FallbackRoutes {
         segments.firstOrNull { it.id == id }?.let { "${it.fromName} → ${it.toName}" }
     }
 
+    /**
+     * v0.7.0: 내장 구간이 실제로 달리는 노선명. 안내판 두 번째 줄(현재 노선)에 쓴다.
+     * OSRM 응답이 없을 때도 표지판에 실제 도로 이름이 보이게 하는 표다.
+     */
+    private val roadNames: Map<String, String> = mapOf(
+        "gangnam-pangyo" to "경부고속도로",
+        "pangyo-suwon" to "경부고속도로",
+        "jamsil-misa" to "서울외곽순환고속도로",
+        "songdo-siheung" to "서해안고속도로",
+        "cheonan-onyang" to "경부고속도로",
+        "daejeon-sejong" to "호남고속도로지선",
+        "seomyeon-gimhae" to "남해고속도로",
+        "dongseongno-gyeongsan" to "경부고속도로",
+        "gwangju-damyang" to "고창담양고속도로",
+        "seoulstation-gwangmyeong" to "경부고속도로",
+        "suwon-osan" to "경부고속도로",
+        "bucheon-gimpo" to "서울외곽순환고속도로",
+    )
+
+    fun roadNameOf(segmentId: String): String = roadNames[segmentId.substringBefore('#')].orEmpty()
+
     /** 좌표가 가장 가까운 내장 구간. */
     fun nearestSegment(from: Place, to: Place): Segment {
         return segments.minByOrNull { seg ->
@@ -53,6 +74,7 @@ object FallbackRoutes {
                 meanSpeedKmh = path.meanSpeedKmh,
                 source = RouteSource.OFFLINE,
                 laneSamples = FallbackLanes.samplesFor(segment.id, path.distanceMeters),
+                roadName = roadNameOf(segment.id),
             )
             TrackBuilder.build(
                 id = geometry.id,

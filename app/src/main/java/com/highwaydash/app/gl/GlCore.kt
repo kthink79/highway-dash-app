@@ -571,6 +571,96 @@ class GlowMesh(private val vertices: FloatArray) {
     }
 }
 
+/**
+ * v0.7.0: 텍스처가 있는 안내판용 정점 묶음 — 위치(3) + UV(2) = 5 float (stride 20 bytes).
+ * 한 아틀라스 페이지에 들어간 판마다 이 메시 하나를 만들고, 텍스처를 바인딩해 그린다.
+ */
+class TextMeshBuilder(initialFloats: Int = 1024) {
+
+    companion object {
+        const val FLOATS = 5
+        const val STRIDE = FLOATS * 4
+    }
+
+    private var data = FloatArray(initialFloats)
+    private var count = 0
+
+    val vertexCount: Int get() = count / FLOATS
+
+    fun vertex(x: Float, y: Float, z: Float, u: Float, v: Float) {
+        if (count + FLOATS > data.size) data = data.copyOf(data.size * 2)
+        data[count++] = x
+        data[count++] = y
+        data[count++] = z
+        data[count++] = u
+        data[count++] = v
+    }
+
+    /** (좌하, 우하, 우상, 좌상) 사각형. uv 는 (u0,vb),(u1,vb),(u1,vt),(u0,vt). */
+    fun panel(
+        p0: FloatArray, p1: FloatArray, p2: FloatArray, p3: FloatArray,
+        u0: Float, u1: Float, vTop: Float, vBottom: Float,
+    ) {
+        vertex(p0[0], p0[1], p0[2], u0, vBottom)
+        vertex(p1[0], p1[1], p1[2], u1, vBottom)
+        vertex(p2[0], p2[1], p2[2], u1, vTop)
+        vertex(p0[0], p0[1], p0[2], u0, vBottom)
+        vertex(p2[0], p2[1], p2[2], u1, vTop)
+        vertex(p3[0], p3[1], p3[2], u0, vTop)
+    }
+
+    fun build(): FloatArray = data.copyOf(count)
+}
+
+/** 텍스처 좌표가 있는 정점 버퍼. */
+class TextMesh(internal val vertices: FloatArray) {
+    private var vbo = 0
+    val vertexCount: Int = vertices.size / TextMeshBuilder.FLOATS
+
+    fun upload() {
+        if (vbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenBuffers(1, ids, 0)
+            vbo = ids[0]
+        }
+        val buffer: FloatBuffer = ByteBuffer
+            .allocateDirect(vertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .put(vertices)
+        buffer.position(0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertices.size * 4, buffer, GLES20.GL_STATIC_DRAW)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    fun draw(program: GlProgram) {
+        if (vbo == 0 || vertexCount == 0) return
+        val aPos = program.attrib("aPos")
+        val aUv = program.attrib("aUv")
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+        if (aPos >= 0) {
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, TextMeshBuilder.STRIDE, 0)
+        }
+        if (aUv >= 0) {
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, TextMeshBuilder.STRIDE, 12)
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
+        if (aPos >= 0) GLES20.glDisableVertexAttribArray(aPos)
+        if (aUv >= 0) GLES20.glDisableVertexAttribArray(aUv)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
+    }
+
+    fun release() {
+        if (vbo != 0) {
+            GLES20.glDeleteBuffers(1, intArrayOf(vbo), 0)
+            vbo = 0
+        }
+    }
+}
+
 /** 화면을 채우는 하늘 셰이더용 정점: NDC 위치(2) + 높이 비율(1). */
 class SkyMesh {
     private var vbo = 0

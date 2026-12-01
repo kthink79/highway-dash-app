@@ -76,7 +76,23 @@ class Track(
     ),
     /** v0.3.0: 구간별 실제 차선 수 프로파일(넓어짐·좁아짐 포함). */
     val laneProfile: LaneProfile = LaneProfile.constant(lanes, laneWidthM, points.last().s),
+    /** v0.7.0: 실제 노선명(OSRM step/내장 표). 안내판 두 번째 줄에 쓴다. */
+    val roadName: String = "",
+    /** v0.7.0: 안내판에 그릴 다음 목적지 표지(거리 순). */
+    signposts: List<Signpost> = emptyList(),
+    /** v0.7.0: 비포장 구간(OSM surface). 비어 있으면 전 구간 포장. */
+    val surfaces: List<SurfaceSpan> = emptyList(),
 ) {
+    /**
+     * 안내판 표지. OSRM 표지가 없으면(내장·오프라인 경로) 지형 지명(IC·산·다리)을
+     * 그대로 쓴다. 출발·도착 지점 자체는 표지에서 뺀다.
+     */
+    val signage: List<Signpost> = (if (signposts.isNotEmpty()) signposts else {
+        scenery.labels
+            .filter { it.s > 1.0 && it.s < points.last().s - 1.0 }
+            .map { Signpost(it.s, it.text) }
+    }).sortedBy { it.s }
+
     val length: Double get() = points.last().s
 
     /** 기준 폭(프로파일 생성에 쓴 대표 차선 수). 런타임 폭은 [widthAt]을 쓴다. */
@@ -98,6 +114,29 @@ class Track(
     /** [s] 앞쪽 [ahead]m 안의 첫 차선 변화(합류·축소 안내용). */
     fun laneTransitionNear(s: Double, ahead: Double = 120.0): LaneTransition? =
         laneProfile.transitionNear(s, ahead)
+
+    /** v0.7.0: [s] 지점의 노면. 비포장 구간이 아니면 포장이다. */
+    fun surfaceAt(s: Double): RoadSurface {
+        val c = s.coerceIn(0.0, length)
+        for (span in surfaces) {
+            if (c >= span.fromS && c <= span.toS) return span.surface
+        }
+        return RoadSurface.PAVED
+    }
+
+    /** v0.7.0: 지금 구간이 비포장인지. */
+    fun unpavedAt(s: Double): Boolean = surfaceAt(s).unpaved
+
+    /** v0.7.0: [s] 앞쪽에서 가장 가까운 표지(남은 거리 안내). */
+    fun signAhead(s: Double, maxAhead: Double = 6000.0): Signpost? =
+        signage.firstOrNull { it.s > s + 1.0 && it.s - s <= maxAhead }
+
+    /** v0.7.0: [s] 지점 또는 그 직전의 표지(지나온 마지막 목적지). */
+    fun signBefore(s: Double): Signpost? = signage.lastOrNull { it.s <= s }
+
+    /** v0.7.0: [s] 지점이 속한 비포장 구간(없으면 null). */
+    fun surfaceSpanAt(s: Double): SurfaceSpan? =
+        surfaces.firstOrNull { s >= it.fromS && s <= it.toS }
 
     /** "4~6차선" 처럼 코스 전체의 차선 범위를 한 줄로. */
     val laneRangeLabel: String
@@ -229,6 +268,12 @@ object TrackBuilder {
         var points = buildPoints(path)
         val length = points.last().s
         val roadClass = RoadClass.fromSpeed(route.meanSpeedKmh)
+        // v0.7.0: OSM 지형 표본의 s 는 원본 경로 거리 기준이므로, 평활·절단으로 달라진
+        // 트랙 길이에 비례해 옮긴다(차선 표본과 같은 방식).
+        val rawScale = if (route.distanceMeters > 1.0) length / route.distanceMeters else 1.0
+        val terrain = route.terrainSamples
+            .map { it.copy(s = (it.s * rawScale).coerceIn(0.0, length)) }
+            .sortedBy { it.s }
         val scenery = SceneryPlanner.build(
             segmentId = route.id,
             fromName = route.fromName,
@@ -237,6 +282,7 @@ object TrackBuilder {
             meanSpeedKmh = route.meanSpeedKmh,
             lanes = roadClass.lanes,
             points = points,
+            terrain = terrain,
         )
         // 실제 차선 정보가 있으면 쓰고, 없으면 도로 등급·지형으로 현실적인 변화를 합성한다.
         // 표본의 s는 경로 거리 기준이므로, 평활·절단으로 달라진 트랙 길이에 비례해 옮긴다.
@@ -256,6 +302,26 @@ object TrackBuilder {
         }
         val difficulty = gradeDifficulty(points, length, roadClass)
 
+        // v0.7.0: 표지·노면도 같은 비율로 옮긴다.
+        val rawSigns = route.signposts
+            .map { it.copy(s = (it.s * rawScale).coerceIn(0.0, length)) }
+        val signposts = (rawSigns +
+            // v0.7.0: 실시간 경로에서는 도착 지명도 표지로 세운다
+            // (마지막 게이트러리가 "▲ 판교 · 0.6km 남음"을 보여 준다).
+            // 내장 경로는 지형 지명(IC·산·다리)을 그대로 쓰므로 덧붙이지 않는다.
+            if (rawSigns.isNotEmpty()) {
+                listOf(Signpost((length - 600.0).coerceAtLeast(length * 0.5), toName))
+            } else {
+                emptyList()
+            })
+            .filter { it.s > 1.0 && it.s < length - 1.0 }
+            .sortedBy { it.s }
+        val surfaces = SurfacePlanner.spans(
+            length = length,
+            samples = route.surfaceSamples.map {
+                it.copy(s = (it.s * rawScale).coerceIn(0.0, length))
+            },
+        )
         return Track(
             id = id,
             label = label,
@@ -273,6 +339,9 @@ object TrackBuilder {
             endPoint = route.points.last(),
             scenery = scenery,
             laneProfile = laneProfile,
+            roadName = route.roadName,
+            signposts = signposts,
+            surfaces = surfaces,
         )
     }
 
