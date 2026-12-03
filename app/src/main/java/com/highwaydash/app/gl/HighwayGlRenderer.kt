@@ -872,20 +872,22 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         // 비 / 눈
         when (env.precip) {
             1 -> {
-                val count = 260
-                for (i in 0 until count) {
-                    val seed = i * 1487
-                    val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
-                    val rad = 1.0 + SceneryHashUnit(seed, 2) * 26.0
-                    val fall = (st.elapsed * 26.0 + i * 1.7) % 34.0
-                    val x = camX + ViewRig.rightX(camYaw) * cos(ang) * rad + ViewRig.forwardX(camYaw) * (4.0 + fall)
-                    val z = camZ + ViewRig.rightZ(camYaw) * cos(ang) * rad + ViewRig.forwardZ(camYaw) * (4.0 + fall)
-                    val y = (camY + 14.0 - fall * 0.7).toFloat()
-                    b.triangle(
-                        x.toFloat(), y, z.toFloat(),
-                        x.toFloat() + 0.05f, y - 1.5f, z.toFloat(),
-                        x.toFloat() - 0.05f, y - 1.5f, z.toFloat(),
-                        0.62f, 0.74f, 0.92f, 0.28f,
+                // v0.8.0: 빗줄기 배치는 RainField 가 만든다(카메라 기준 상자 + 빌보드).
+                // 예전처럼 카메라 1m 앞의 거대한 삼각형이 화면 가장자리를 덮지 않는다.
+                val rx = ViewRig.rightX(camYaw).toFloat()
+                val rz = ViewRig.rightZ(camYaw).toFloat()
+                for (d in RainField.drops(camX, camZ, camYaw, st.elapsed)) {
+                    val hw = d.width * 0.5f
+                    val ax = d.x - rx * hw
+                    val az = d.z - rz * hw
+                    val bx = d.x + rx * hw
+                    val bz = d.z + rz * hw
+                    val top = d.y
+                    val bottom = d.y - d.length
+                    b.quad(
+                        floatArrayOf(ax, top, az), floatArrayOf(bx, top, bz),
+                        floatArrayOf(bx, bottom, bz), floatArrayOf(ax, bottom, az),
+                        0.60f, 0.72f, 0.92f, d.alpha,
                     )
                     any = true
                 }
@@ -895,7 +897,9 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 for (i in 0 until count) {
                     val seed = i * 3571
                     val ang = SceneryHashUnit(seed, 1) * Math.PI * 2
-                    val rad = 1.0 + SceneryHashUnit(seed, 2) * 24.0
+                    // v0.8.0: 1m 앞 눈송이는 화면 모서리에서 거대한 흰 얼룩이 되므로
+                    // 최소 3m 밖에만 둔다(비와 같은 원인).
+                    val rad = 3.0 + SceneryHashUnit(seed, 2) * 22.0
                     val fall = (st.elapsed * 5.0 + i * 1.3) % 30.0
                     val x = camX + ViewRig.rightX(camYaw) * cos(ang) * rad + ViewRig.forwardX(camYaw) * (5.0 + fall)
                     val z = camZ + ViewRig.rightZ(camYaw) * cos(ang) * rad + ViewRig.forwardZ(camYaw) * (5.0 + fall)

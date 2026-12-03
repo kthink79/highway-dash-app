@@ -74,24 +74,33 @@ class CarPreviewTest {
     }
 
     @Test
-    fun `교통 차량 5종을 나란히 그린다`() {
-        var x = -11f
+    fun `교통 차량 11종을 나란히 그린다`() {
+        // v0.8.0: 차종이 11종으로 늘어 한 줄이 길어졌다. 전체 폭을 계산해 가운데 정렬한다.
+        val gap = 2.0f
+        var span = 0f
+        for (k in TrafficKind.entries) span += k.lengthM.toFloat()
+        span += gap * (TrafficKind.entries.size - 1)
+        var x = -span / 2f + TrafficKind.entries.first().lengthM.toFloat() / 2f
         val all = ArrayList<FloatArray>()
         for ((i, kind) in TrafficKind.entries.withIndex()) {
             val mesh = VehicleBuilder.buildTraffic(kind, i % VehicleBuilder.trafficColors.size)
             all.add(offset(mesh.vertices, x, 0f, 0f))
-            x += kind.lengthM.toFloat() + 2.4f
+            x += kind.lengthM.toFloat() / 2f + gap + kind.lengthM.toFloat() / 2f
         }
-        val img = Raster(1500, 520)
-        val eye = floatArrayOf(0f, 9.5f, 27f)
-        val mvp = Mat.mul(Mat.perspective(38f, 1500f / 520f, 0.5f, 400f), Mat.lookAt(eye, floatArrayOf(0f, 1.0f, 0f)))
+        val width = 2000
+        val img = Raster(width, 560)
+        val eye = floatArrayOf(0f, span * 0.30f, span * 0.58f)
+        val mvp = Mat.mul(
+            Mat.perspective(38f, width.toFloat() / 560f, 0.5f, span * 3f),
+            Mat.lookAt(eye, floatArrayOf(0f, 1.0f, 0f)),
+        )
         for (verts in all) drawMesh(img, mvp, verts, eye)
         img.writePng(File(outDir, "traffic-lineup.png"))
     }
 
     @Test
     fun `교통 차량을 가까이에서 그린다`() {
-        for ((i, kind) in listOf(TrafficKind.TRUCK, TrafficKind.BUS, TrafficKind.VAN, TrafficKind.SEDAN).withIndex()) {
+        for ((i, kind) in TrafficKind.entries.withIndex()) {
             val mesh = VehicleBuilder.buildTraffic(kind, i + 3)
             val len = kind.lengthM.toFloat()
             val hgt = kind.heightM()

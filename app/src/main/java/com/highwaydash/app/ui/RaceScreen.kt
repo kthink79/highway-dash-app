@@ -61,6 +61,8 @@ import com.highwaydash.app.audio.BgmPlayer
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.RaceStatus
 import com.highwaydash.app.game.ResultCalculator
+import com.highwaydash.app.game.Speedometer
+import com.highwaydash.app.game.HudCadence
 import com.highwaydash.app.game.TrafficLevel
 import com.highwaydash.app.game.TireType
 import com.highwaydash.app.game.Tuning
@@ -122,6 +124,10 @@ fun RaceScreen(
 
     var frame by remember { mutableLongStateOf(0L) }
     var hudTick by remember { mutableIntStateOf(0) }
+    // v0.8.0: 속도계는 매 프레임 표본을 그대로 보여 준다(스무딩·지연 없음).
+    // 값이 바뀌었을 때만 컴포즈 상태를 갱신해 숫자가 15Hz 가 아니라 화면 주기로 따라온다.
+    val speedo = remember(runKey) { Speedometer(sim.speed) }
+    var hudSpeedKmh by remember(runKey) { mutableIntStateOf(speedo.shownKmh) }
     var paused by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
     var glView by remember { mutableStateOf<HighwayGlView?>(null) }
@@ -162,6 +168,12 @@ fun RaceScreen(
                     val steer = (steerHold + dragSteer).coerceIn(-1.0, 1.0)
                     sim.step(dt, Input(steer = steer, brake = brakeHold, nitro = nitroHold))
                 }
+                // v0.8.0: 이번 프레임 속도를 바로 계기판에 올린다(가감속이 즉시 보인다).
+                if (HudCadence.shouldSampleSpeed(frame) && speedo.sample(sim.speed) &&
+                    hudSpeedKmh != speedo.shownKmh
+                ) {
+                    hudSpeedKmh = speedo.shownKmh
+                }
                 frame++
                 // v0.5.0 고스트(베스트 런) 위치: 지난 최고 기록의 시간대별 위치를 그대로 따라간다.
                 val ghostPose = ghost?.poseAt(sim.elapsed)
@@ -191,7 +203,9 @@ fun RaceScreen(
                     )
                 )
                 if (sim.status == RaceStatus.FINISHED) finished = true
-                if (frame % 4 == 0L) hudTick++
+                // v0.8.0: 룸미러·미니맵 캔버스는 2프레임(60fps 기기에서 30Hz)마다 갱신한다
+                // (v0.7.0 은 4프레임 = 15Hz 라 바늘이 눈에 띄게 끊겼다).
+                if (HudCadence.shouldTickCanvas(frame)) hudTick++
             }
         }
     }
@@ -341,7 +355,7 @@ fun RaceScreen(
                         Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
                         Column {
                             Text(
-                                "${sim.speedKmh.roundToInt()}",
+                                "$hudSpeedKmh",
                                 color = Hd.Text,
                                 fontSize = speedSp.sp,
                                 fontWeight = FontWeight.Black,

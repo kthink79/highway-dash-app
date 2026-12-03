@@ -140,8 +140,11 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
                 Size(bw, bh),
                 CornerRadius(bw * 0.14f, bw * 0.14f),
             )
-            // 지붕(창)
-            if (car.kind != TrafficKind.TRUCK) {
+            // 지붕(창) — 승용 계열만. 화물·사다리·드럼 차량은 위가 트여 있어
+            // 지붕 대신 높은 적재부/장비함을 그린다(v0.8.0 차종 확장).
+            val boxyRear = car.kind == TrafficKind.TRUCK || car.kind == TrafficKind.DUMP_TRUCK ||
+                car.kind == TrafficKind.MIXER || car.kind == TrafficKind.FIRE_TRUCK
+            if (!boxyRear) {
                 drawRoundRect(
                     Color(0xFF162230),
                     Offset(cx - bw * 0.34f, gy - bh * 1.34f),

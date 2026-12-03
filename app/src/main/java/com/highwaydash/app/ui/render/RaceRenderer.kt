@@ -561,8 +561,11 @@ private data class PassengerShape(
 )
 
 private fun passengerShape(bodyStyle: BodyStyle?, kind: TrafficKind?): PassengerShape = when {
-    kind == TrafficKind.VAN -> PassengerShape(1.24, 2.04, 0.03, 0.12, 0.90, 0.95, false, 0, false, false)
+    kind == TrafficKind.VAN || kind == TrafficKind.AMBULANCE ->
+        PassengerShape(1.24, 2.04, 0.03, 0.12, 0.90, 0.95, false, 0, false, false)
     kind == TrafficKind.SUV -> PassengerShape(1.16, 1.82, 0.02, 0.22, 0.88, 0.93, false, 0, false, true)
+    kind == TrafficKind.COMPACT -> PassengerShape(1.06, 1.52, 0.05, 0.16, 0.86, 0.90, false, 0, false, false)
+    kind == TrafficKind.POLICE_CAR -> PassengerShape(1.00, 1.48, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
     kind == TrafficKind.SEDAN -> PassengerShape(1.00, 1.44, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
     bodyStyle == BodyStyle.SUV -> PassengerShape(1.16, 1.86, 0.02, 0.20, 0.88, 0.93, false, 0, false, true)
     bodyStyle == BodyStyle.COUPE -> PassengerShape(0.92, 1.24, 0.08, 0.26, 0.80, 0.86, true, 1, true, false)
@@ -594,8 +597,10 @@ private fun DrawScope.drawVehicle(
     if (zf - zr < 0.05) return
 
     when (trafficKind) {
-        TrafficKind.TRUCK -> drawTruck(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
-        TrafficKind.BUS -> drawBus(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
+        TrafficKind.TRUCK, TrafficKind.DUMP_TRUCK, TrafficKind.MIXER ->
+            drawTruck(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
+        TrafficKind.BUS, TrafficKind.FIRE_TRUCK ->
+            drawBus(cam, lat, zr, zf, length, width, body, roof, blinker, isPlayer, invuln)
         else -> drawPassenger(
             cam, lat, zr, zf, length, width, body, roof,
             passengerShape(bodyStyle, trafficKind), blinker, isPlayer, invuln,

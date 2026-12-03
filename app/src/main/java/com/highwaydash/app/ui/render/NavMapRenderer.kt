@@ -165,11 +165,15 @@ internal fun DrawScope.drawNavMap(sim: RaceSim, textMeasurer: TextMeasurer, hudT
             if (!x.isFinite() || !y.isFinite()) continue
             if (y < 3f || y > mapBottom - 1f || x < 2f || x > w - 2f) continue
             val c = when (car.kind) {
-                TrafficKind.TRUCK, TrafficKind.BUS -> Color(0xFFFFB020)
-                TrafficKind.VAN -> Color(0xFFC084FC)
+                TrafficKind.TRUCK, TrafficKind.BUS, TrafficKind.DUMP_TRUCK, TrafficKind.MIXER,
+                TrafficKind.FIRE_TRUCK -> Color(0xFFFFB020)
+                TrafficKind.VAN, TrafficKind.AMBULANCE -> Color(0xFFC084FC)
+                TrafficKind.POLICE_CAR -> Color(0xFF60A5FA)
+                TrafficKind.COMPACT -> Color(0xFF34D399)
                 else -> Color(0xFFE2E8F0)
             }
-            val r = if (car.kind == TrafficKind.TRUCK || car.kind == TrafficKind.BUS) {
+            val heavy = car.kind.lengthM >= 8.0
+            val r = if (heavy) {
                 max(2.2f, w * 0.020f)
             } else max(1.6f, w * 0.014f)
             drawCircle(c.copy(alpha = 0.9f), r, Offset(x, y))

@@ -169,24 +169,37 @@ private fun DrawScope.drawSnowLayers(cam: RaceCamera, pal: Palette, t: Double) {
 private fun wiperAngle(t: Double): Float =
     (-1.92 + 0.62 * sin(2 * PI * t * 0.42)).toFloat()
 
+/**
+ * v0.8.0 비 오는 앞유리.
+ *
+ * 이전에는 와이퍼 축이 화면 왼쪽 20%·56% 두 곳뿐이라 **오른쪽 35%는 와이퍼가
+ * 한 번도 지나가지 않았다.** 그 구간에는 빗방울이 계속 쌓여 화면 아래쪽(특히 오른쪽
+ * 아래)에 까만 얼룩이 생겼고, 닦인 범위도 각도 0.07rad 의 얇은 선 하나라 지나간 자리가
+ * 끊긴 줄처럼 보였다.
+ *
+ * 지금은 축을 3개(16%·50%·84%)로 두어 화면 폭 전체를 닦고, 블레이드가 지나간
+ * 각도 띠를 빗방울 거리와 무관하게 일정 폭으로 지운다. 유리 아래 끝에는 빗방울을
+ * 옅게 깔아 가장자리에 몰리는 얼룩을 없앴다.
+ */
 private fun DrawScope.drawWindshield(sim: RaceSim, pal: Palette, t: Double) {
     val w = size.width
     val h = size.height
-    val bladeLen = h * 0.80f
+    val bladeLen = h * 0.74f
     val pivots = listOf(
-        Offset(w * 0.20f, h * 1.04f),
-        Offset(w * 0.56f, h * 1.04f),
+        Offset(w * 0.16f, h * 1.06f),
+        Offset(w * 0.50f, h * 1.06f),
+        Offset(w * 0.84f, h * 1.06f),
     )
     val angle = wiperAngle(t)
 
     // 빗방울(와이퍼가 지나간 자리는 지운다)
-    for (i in 0 until 86) {
+    for (i in 0 until 96) {
         val u = SceneryHash.unit(i, 111)
         val v = SceneryHash.unit(i, 112)
         val r = 1.0f + 2.6f * (u * u).toFloat()
         val x = (u * w).toFloat()
-        // 아래로 천천히 흘러내린다
-        val y = (((v * h + t * (8.0 + 22.0 * u)) % h)).toFloat()
+        // 아래로 천천히 흘러내린다(유리 아래 끝 2% 안쪽에는 두지 않는다).
+        val y = (((v * h * 0.98 + t * (8.0 + 22.0 * u)) % (h * 0.98))).toFloat()
         var wiped = false
         for (p in pivots) {
             val dx = x - p.x
@@ -197,26 +210,29 @@ private fun DrawScope.drawWindshield(sim: RaceSim, pal: Palette, t: Double) {
             var d = a - angle
             while (d > PI.toFloat()) d -= (2 * PI).toFloat()
             while (d < -PI.toFloat()) d += (2 * PI).toFloat()
-            if (abs(d) < 0.07) {
+            // 닦인 띠: 블레이드가 지나간 각도 ±0.085rad(유리 끝까지 같은 폭)
+            if (abs(d) < 0.085) {
                 wiped = true
                 break
             }
         }
         if (wiped) continue
+        // 유리 아래 끝으로 갈수록 옅게(가장자리에 검은 알갱이가 몰리지 않게)
+        val edgeFade = (1f - ((y / h - 0.80f) / 0.20f).coerceIn(0f, 1f) * 0.65f)
         drawCircle(
-            Color(0xFFCFE6F6).copy(alpha = 0.30f),
+            Color(0xFFCFE6F6).copy(alpha = 0.30f * edgeFade),
             r,
             Offset(x, y),
         )
         drawCircle(
-            Color.White.copy(alpha = 0.30f),
+            Color.White.copy(alpha = 0.30f * edgeFade),
             r * 0.42f,
             Offset(x - r * 0.28f, y - r * 0.34f),
         )
         // 흘러내린 자국
         if (u > 0.7) {
             drawLine(
-                Color(0xFFCFE6F6).copy(alpha = 0.12f),
+                Color(0xFFCFE6F6).copy(alpha = 0.12f * edgeFade),
                 Offset(x, y),
                 Offset(x, y + r * (3f + 4f * u.toFloat())),
                 max(1f, r * 0.5f),

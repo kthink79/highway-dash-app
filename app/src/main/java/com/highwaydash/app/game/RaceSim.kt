@@ -29,12 +29,44 @@ enum class TrafficKind(
     val widthM: Double,
     val speedMin: Double,
     val speedMax: Double,
+    /** 스폰 비중(100 기준). 합이 정확히 100 이 되도록 맞춘다. */
+    val spawnWeight: Int,
 ) {
-    SEDAN("승용차", 4.5, 1.85, 30.0, 44.0),
-    SUV("SUV", 4.9, 1.95, 28.0, 41.0),
-    VAN("밴", 5.5, 2.00, 26.0, 37.0),
-    TRUCK("화물차", 9.0, 2.40, 24.0, 33.0),
-    BUS("버스", 11.5, 2.50, 23.0, 31.0),
+    SEDAN("승용차", 4.5, 1.85, 30.0, 44.0, 24),
+    SUV("SUV", 4.9, 1.95, 28.0, 41.0, 16),
+    VAN("밴", 5.5, 2.00, 26.0, 37.0, 11),
+    TRUCK("화물차", 9.0, 2.40, 24.0, 33.0, 9),
+    BUS("버스", 11.5, 2.50, 23.0, 31.0, 7),
+
+    // ---- v0.8.0: 도로에 나타나는 차종을 늘린다(고유 실루엣·색·속도).
+    /** 경차: 짧고 폭이 좁으며 가볍게 달린다. */
+    COMPACT("경차", 3.55, 1.62, 34.0, 50.0, 12),
+    /** 경찰차: 차체는 승용차지만 지붕 경광등과 빠른 속도가 구분점. */
+    POLICE_CAR("경찰차", 4.75, 1.88, 42.0, 58.0, 4),
+    /** 구급차: 흰 차체 + 붉은 띠 + 지붕 경광등, 승합차보다 조금 크다. */
+    AMBULANCE("구급차", 6.20, 2.10, 34.0, 46.0, 3),
+    /** 소방차: 긴 사각 차체 + 사다리, 가장 느린 축. */
+    FIRE_TRUCK("소방차", 9.60, 2.50, 26.0, 36.0, 2),
+    /** 덤프트럭: 낮은 운전실 + 경사진 짐칸, 무겁고 느리다. */
+    DUMP_TRUCK("덤프트럭", 8.80, 2.45, 21.0, 30.0, 7),
+    /** 레미콘: 운전실 + 기울어진 회전 드럼. */
+    MIXER("레미콘", 9.40, 2.50, 22.0, 31.0, 5),
+    ;
+
+    companion object {
+        /** 스폰 가중치 합(주사위 눈금). */
+        val totalWeight: Int = entries.sumOf { it.spawnWeight }
+
+        /** 0 이상 [totalWeight] 미만의 주사위 눈금으로 차종을 고른다(테스트로 분포를 검증한다). */
+        fun forRoll(roll: Int): TrafficKind {
+            var acc = 0
+            for (k in entries) {
+                acc += k.spawnWeight
+                if (roll < acc) return k
+            }
+            return entries.last()
+        }
+    }
 }
 
 class TrafficVehicle(
@@ -147,6 +179,19 @@ class RaceSim(
         const val DARK_VISIBILITY = 0.35
         /** 시야가 나쁠 때(헤드라이트 없음) 낼 수 있는 최고 속도의 비율. */
         const val LOW_VIS_SPEED_CAP = 0.62
+
+        // ---- v0.8.0 브레이크 감도
+        /**
+         * 풀 브레이크 감속도(m/s²). v0.7.0 까지는 11.5 였는데, 100km/h 에서 멈추는 데
+         * 2.4초가 걸려 "브레이크가 둔하다"는 느낌이 났다. 18.5 로 올려 1.5초 안에 서고,
+         * 살짝만 밟아도 바로 줄어들게 했다(입력에 비례).
+         */
+        const val BRAKE_DECEL = 18.5
+        /**
+         * 브레이크를 밟았을 때 남는 엔진 가속 비율. 예전에는 8%(1 - 0.92)가 남아
+         * 제동과 가속이 서로 싸웠다. 2%만 남겨 제동이 이기게 한다.
+         */
+        const val BRAKE_RESIDUAL = 0.02
 
         // ---- v0.4.0 자석
         const val MAGNET_RANGE_S = 18.0
@@ -469,9 +514,10 @@ class RaceSim(
         if (visibilityNow < 0.5) assistCap = min(assistCap, car.topSpeedMps * LOW_VIS_SPEED_CAP)
         val tractionFactor = 0.72 + 0.28 * grip
         var accel = car.accel * TireMath.accelMul(tire, weatherNow) * tractionFactor *
-            (1.0 - (speed / vMax) * (speed / vMax)) * (1.0 - 0.92 * input.brake)
+            (1.0 - (speed / vMax) * (speed / vMax)) *
+            (1.0 - (1.0 - BRAKE_RESIDUAL) * input.brake)
         if (nitroActive) accel += 7.8 * car.nitroBoost
-        if (input.brake > 0.0) accel -= 11.5 * grip * input.brake
+        if (input.brake > 0.0) accel -= BRAKE_DECEL * grip * input.brake
         accel -= 0.22
         // 보조 상한에 닿아 있으면 가속하지 않는다(밟아서 다시 넘지 않게).
         if (speed >= assistCap && accel > 0.0) accel = 0.0
@@ -859,13 +905,8 @@ class RaceSim(
     private fun spawnOne(atS: Double): Boolean {
         if (atS > s + 1200.0) return false
         val lanes = track.laneCountAt(atS).coerceAtLeast(1)
-        val kind = when (rnd.nextInt(100)) {
-            in 0..41 -> TrafficKind.SEDAN
-            in 42..63 -> TrafficKind.SUV
-            in 64..79 -> TrafficKind.VAN
-            in 80..92 -> TrafficKind.TRUCK
-            else -> TrafficKind.BUS
-        }
+        // v0.8.0: 11종 차종을 가중치로 고른다(무거운 화물차가 승용차보다 드물게 나온다).
+        val kind = TrafficKind.forRoll(rnd.nextInt(TrafficKind.totalWeight))
         val base = kind.speedMin + rnd.nextDouble() * (kind.speedMax - kind.speedMin)
         val rushFactor = if (trafficLevel == TrafficLevel.RUSH) 0.82 else 1.0
         val v = base * rushFactor
@@ -1279,7 +1320,7 @@ class RaceSim(
     }
 
     fun stoppingDistance(): Double {
-        val decel = 11.5 * effectiveGrip
+        val decel = BRAKE_DECEL * effectiveGrip
         return speed * speed / (2 * decel)
     }
 

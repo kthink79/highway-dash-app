@@ -48,10 +48,38 @@ object VehicleBuilder {
 
     fun trafficHeight(kind: TrafficKind): Double = when (kind) {
         TrafficKind.SEDAN -> 1.42
+        TrafficKind.COMPACT -> 1.52
+        TrafficKind.POLICE_CAR -> 1.48
         TrafficKind.SUV -> 1.72
         TrafficKind.VAN -> 2.05
+        TrafficKind.AMBULANCE -> 2.42
         TrafficKind.TRUCK -> 2.75
+        TrafficKind.DUMP_TRUCK -> 2.95
+        TrafficKind.MIXER -> 3.05
         TrafficKind.BUS -> 3.15
+        TrafficKind.FIRE_TRUCK -> 3.30
+    }
+
+    // ---- v0.8.0 긴급차·중장비 고유 도색(색 시드와 무관하게 같은 차종은 같은 색 계열)
+    private val FIRE_RED = floatArrayOf(0.70f, 0.09f, 0.10f)
+    private val FIRE_WHITE = floatArrayOf(0.92f, 0.93f, 0.95f)
+    private val POLICE_WHITE = floatArrayOf(0.87f, 0.89f, 0.92f)
+    private val POLICE_NAVY = floatArrayOf(0.10f, 0.14f, 0.26f)
+    private val AMBULANCE_WHITE = floatArrayOf(0.91f, 0.92f, 0.94f)
+    private val AMBULANCE_RED = floatArrayOf(0.80f, 0.12f, 0.14f)
+    private val MIXER_ORANGE = floatArrayOf(0.76f, 0.38f, 0.11f)
+    private val DUMP_YELLOW = floatArrayOf(0.78f, 0.60f, 0.12f)
+    private val STEEL = floatArrayOf(0.55f, 0.57f, 0.60f)
+    private val STEEL_DARK = floatArrayOf(0.34f, 0.36f, 0.39f)
+
+    /** 차종별 차체 색. 특수 차량은 고유 도색을 쓰고 일반 차는 팔레트에서 고른다. */
+    fun trafficColor(kind: TrafficKind, colorSeed: Int): FloatArray = when (kind) {
+        TrafficKind.FIRE_TRUCK -> FIRE_RED
+        TrafficKind.POLICE_CAR -> if (colorSeed % 2 == 0) POLICE_WHITE else POLICE_NAVY
+        TrafficKind.AMBULANCE -> AMBULANCE_WHITE
+        TrafficKind.MIXER -> MIXER_ORANGE
+        TrafficKind.DUMP_TRUCK -> DUMP_YELLOW
+        else -> trafficColors[((colorSeed % trafficColors.size) + trafficColors.size) % trafficColors.size]
     }
 
     // ================================================================ 교통 차량
@@ -59,7 +87,7 @@ object VehicleBuilder {
     /** 교통 차량 메시 하나. */
     fun buildTraffic(kind: TrafficKind, colorSeed: Int): GlMesh {
         val b = MeshBuilder(12_000)
-        val color = trafficColors[((colorSeed % trafficColors.size) + trafficColors.size) % trafficColors.size]
+        val color = trafficColor(kind, colorSeed)
         val l = kind.lengthM.toFloat()
         val w = kind.widthM.toFloat()
         val h = trafficHeight(kind).toFloat()
@@ -67,13 +95,239 @@ object VehicleBuilder {
         when (kind) {
             TrafficKind.SEDAN -> buildCar(b, l, w, h, color, wheelR = 0.32f, beltRatio = 0.60f,
                 cabinFront = 0.30f, cabinRear = 0.70f, cabinNarrow = 0.83f)
+            TrafficKind.COMPACT -> buildCar(b, l, w, h, color, wheelR = 0.28f, beltRatio = 0.56f,
+                cabinFront = 0.24f, cabinRear = 0.78f, cabinNarrow = 0.87f)
             TrafficKind.SUV -> buildCar(b, l, w, h, color, wheelR = 0.38f, beltRatio = 0.56f,
                 cabinFront = 0.32f, cabinRear = 0.80f, cabinNarrow = 0.88f)
+            TrafficKind.POLICE_CAR -> buildPoliceCar(b, l, w, h, color)
             TrafficKind.VAN -> buildVan(b, l, w, h, color)
+            TrafficKind.AMBULANCE -> buildAmbulance(b, l, w, h, color)
             TrafficKind.TRUCK -> buildTruck(b, l, w, h, color)
+            TrafficKind.FIRE_TRUCK -> buildFireTruck(b, l, w, h, color)
+            TrafficKind.DUMP_TRUCK -> buildDumpTruck(b, l, w, h, color)
+            TrafficKind.MIXER -> buildMixer(b, l, w, h, color)
             TrafficKind.BUS -> buildBus(b, l, w, h, color)
         }
         return GlMesh(b.build())
+    }
+
+    /** 지붕 경광등(파랑+빨강 두 칸). 긴급차 공통. */
+    private fun lightBar(b: MeshBuilder, w: Float, h: Float, z: Float, barW: Float = 0.55f) {
+        val bw = w * barW
+        b.box(0f, h + 0.09f, z, bw * 0.48f, 0.15f, 0.26f, 0.95f, 0.16f, 0.12f, GlFormat.FLAG_EMISSIVE)
+        b.box(bw * 0.26f, h + 0.09f, z, bw * 0.48f, 0.15f, 0.26f, 0.16f, 0.30f, 0.95f, GlFormat.FLAG_EMISSIVE)
+        b.box(0f, h + 0.02f, z, bw * 1.05f, 0.07f, 0.34f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+    }
+
+    /** 경찰차: 승용차 차체 + 지붕 경광등 + 도어 띠. */
+    private fun buildPoliceCar(b: MeshBuilder, l: Float, w: Float, h: Float, color: FloatArray) {
+        buildCar(b, l, w, h, color, wheelR = 0.33f, beltRatio = 0.60f,
+            cabinFront = 0.30f, cabinRear = 0.72f, cabinNarrow = 0.83f)
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        lightBar(b, w, h, -l2 * 0.06f)
+        // 도어의 검은 띠(경찰차 특유의 투톤)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 1.004f, h * 0.50f, -l2 * 0.02f, 0.02f, h * 0.15f, l * 0.40f, 0.10f, 0.11f, 0.13f, GlFormat.FLAG_MATTE)
+        }
+        // 후드 중앙 표시등
+        b.box(0f, h * 0.62f, l2 * 0.62f, w * 0.30f, 0.03f, l * 0.20f, 0.95f, 0.95f, 0.98f, GlFormat.FLAG_MATTE)
+    }
+
+    /** 구급차: 흰 사각 차체 + 붉은 띠 + 경광등. */
+    private fun buildAmbulance(b: MeshBuilder, l: Float, w: Float, h: Float, color: FloatArray) {
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        val body = listOf(
+            Sec(-l2, w * 0.47f, h * 0.12f, h * 0.92f, 4.6f),
+            Sec(-l2 * 0.95f, hw * 0.99f, h * 0.10f, h * 0.99f, 5.2f),
+            Sec(-l2 * 0.60f, hw, h * 0.09f, h, 5.6f),
+            Sec(l2 * 0.20f, hw, h * 0.09f, h, 5.6f),
+            Sec(l2 * 0.62f, hw, h * 0.10f, h * 0.99f, 5.2f),
+            Sec(l2 * 0.88f, hw * 0.98f, h * 0.12f, h * 0.86f, 4.4f),
+            Sec(l2, hw * 0.86f, h * 0.20f, h * 0.52f, 3.4f),
+        )
+        loft(b, body, RING, color, GlFormat.FLAG_CAR_PAINT)
+        // 붉은 띠(허리)
+        b.box(0f, h * 0.52f, 0f, w * 1.004f, h * 0.09f, l * 0.92f, AMBULANCE_RED[0], AMBULANCE_RED[1], AMBULANCE_RED[2], GlFormat.FLAG_CAR_PAINT)
+        // 창밴드 + 앞유리
+        b.box(0f, h * 0.76f, -l2 * 0.10f, w * 1.002f, h * 0.18f, l * 0.56f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        windshield(b, l2 * 0.99f, h * 0.42f, l2 * 0.82f, h * 0.90f, hw * 0.82f)
+        // 측면 적십자
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 1.006f, h * 0.66f, -l2 * 0.30f, 0.02f, 0.26f, 0.12f, AMBULANCE_RED[0], AMBULANCE_RED[1], AMBULANCE_RED[2], GlFormat.FLAG_CAR_PAINT)
+            b.box(sx * hw * 1.006f, h * 0.66f, -l2 * 0.30f, 0.02f, 0.10f, 0.34f, AMBULANCE_RED[0], AMBULANCE_RED[1], AMBULANCE_RED[2], GlFormat.FLAG_CAR_PAINT)
+        }
+        lightBar(b, w, h, l2 * 0.30f, barW = 0.7f)
+        val axle = l2 * 0.62f
+        for (sx in intArrayOf(-1, 1)) {
+            for (sz in intArrayOf(-1, 1)) {
+                val cz = sz * axle
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.38f)
+                wheel(b, sx * (hw - 0.06f), cz, 0.38f, 0.13f, CHROME)
+            }
+        }
+        bumper(b, l, w, h, front = true)
+        bumper(b, l, w, h, front = false)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.62f, h * 0.30f, l2 * 0.995f, 0.34f, 0.16f, 0.06f, HEADLIGHT[0], HEADLIGHT[1], HEADLIGHT[2], GlFormat.FLAG_EMISSIVE)
+            b.box(sx * hw * 0.62f, h * 0.30f, -l2 * 0.999f, 0.30f, 0.22f, 0.05f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
+        }
+    }
+
+    /** 소방차: 긴 사각 차체 + 지붕 사다리 + 경광등. */
+    private fun buildFireTruck(b: MeshBuilder, l: Float, w: Float, h: Float, color: FloatArray) {
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        val body = listOf(
+            Sec(-l2, hw * 0.97f, h * 0.11f, h * 0.93f, 6.0f),
+            Sec(-l2 * 0.96f, hw, h * 0.09f, h * 0.99f, 6.8f),
+            Sec(-l2 * 0.55f, hw, h * 0.08f, h, 7.0f),
+            Sec(l2 * 0.10f, hw, h * 0.08f, h, 7.0f),
+            Sec(l2 * 0.66f, hw, h * 0.09f, h * 0.99f, 6.6f),
+            Sec(l2 * 0.90f, hw * 0.99f, h * 0.11f, h * 0.92f, 5.8f),
+            Sec(l2, hw * 0.94f, h * 0.16f, h * 0.72f, 4.6f),
+        )
+        loft(b, body, RING, color, GlFormat.FLAG_CAR_PAINT)
+        // 흰 띠
+        b.box(0f, h * 0.44f, 0f, w * 1.004f, h * 0.12f, l * 0.94f, FIRE_WHITE[0], FIRE_WHITE[1], FIRE_WHITE[2], GlFormat.FLAG_CAR_PAINT)
+        // 운전석 창 + 사다리칸(뒤쪽 장비함) 창
+        b.box(0f, h * 0.74f, l2 * 0.62f, w * 1.002f, h * 0.20f, l * 0.28f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 1.002f, h * 0.72f, -l2 * 0.28f, 0.02f, h * 0.22f, l * 0.30f, STEEL_DARK[0], STEEL_DARK[1], STEEL_DARK[2], GlFormat.FLAG_MATTE)
+            for (k in -1..1) {
+                b.box(sx * hw * 1.006f, h * 0.40f, -l2 * 0.62f + k * 0.55f, 0.02f, h * 0.30f, 0.06f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+        }
+        // 지붕 사다리(두 개의 긴 레일 + 가로 발판)
+        for (sx in intArrayOf(-1, 1)) {
+            tube(
+                b,
+                floatArrayOf(sx * hw * 0.52f, h * 1.02f, -l2 * 0.80f),
+                floatArrayOf(sx * hw * 0.52f, h * 1.02f, l2 * 0.55f),
+                0.055f, 0.055f, 6, STEEL, GlFormat.FLAG_MATTE,
+            )
+        }
+        var rz = -l2 * 0.74f
+        while (rz < l2 * 0.52f) {
+            b.box(0f, h * 1.02f, rz, w * 0.56f, 0.05f, 0.06f, STEEL[0], STEEL[1], STEEL[2], GlFormat.FLAG_MATTE)
+            rz += 0.46f
+        }
+        lightBar(b, w, h, l2 * 0.55f, barW = 0.72f)
+        val axle = l2 * 0.64f
+        for (sx in intArrayOf(-1, 1)) {
+            for (sz in intArrayOf(-1, 1)) {
+                val cz = sz * axle
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.52f)
+                wheel(b, sx * (hw - 0.08f), cz, 0.52f, 0.16f, CHROME)
+            }
+            b.box(sx * hw * 0.60f, h * 0.28f, l2 * 0.998f, 0.40f, 0.18f, 0.06f, HEADLIGHT[0], HEADLIGHT[1], HEADLIGHT[2], GlFormat.FLAG_EMISSIVE)
+        }
+        bumper(b, l, w, h, front = true)
+        bumper(b, l, w, h, front = false)
+    }
+
+    /** 덤프트럭: 낮은 운전실 + 경사진 통짜 짐칸(측면이 높다). */
+    private fun buildDumpTruck(b: MeshBuilder, l: Float, w: Float, h: Float, color: FloatArray) {
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        val cabFront = l2 * 0.985f
+        val cabRear = l2 * 0.42f
+        val cab = listOf(
+            Sec(cabRear, hw * 0.98f, h * 0.12f, h * 0.80f, 5.6f),
+            Sec(cabRear + 0.26f, hw, h * 0.10f, h * 0.86f, 6.2f),
+            Sec(cabFront - 0.50f, hw, h * 0.10f, h * 0.88f, 6.4f),
+            Sec(cabFront - 0.08f, hw * 0.995f, h * 0.11f, h * 0.84f, 5.6f),
+            Sec(cabFront, hw * 0.96f, h * 0.14f, h * 0.80f, 5.0f),
+        )
+        loft(b, cab, RING, color, GlFormat.FLAG_CAR_PAINT)
+        b.box(0f, h * 0.66f, cabFront + 0.012f, w * 0.80f, h * 0.24f, 0.03f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.999f, h * 0.66f, (cabRear + cabFront) * 0.5f + 0.25f, 0.02f, h * 0.18f, (cabFront - cabRear) * 0.42f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        }
+        // ---- 짐칸: 바닥 + 좌우 높은 벽 + 앞판(살짝 기운 통짜 덤프 베드)
+        val boxBack = -l2 * 0.98f
+        val boxFront = cabRear - 0.10f
+        val floorY = h * 0.30f
+        val wallTop = h * 0.96f
+        val len = boxFront - boxBack
+        b.box(0f, floorY, (boxBack + boxFront) * 0.5f, w * 0.96f, h * 0.07f, len, STEEL_DARK[0], STEEL_DARK[1], STEEL_DARK[2], GlFormat.FLAG_MATTE)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.90f, (floorY + wallTop) * 0.5f, (boxBack + boxFront) * 0.5f, w * 0.07f, wallTop - floorY, len, color[0], color[1], color[2], GlFormat.FLAG_CAR_PAINT)
+            // 벽의 보강 리브
+            for (k in 0..3) {
+                val rz = boxBack + len * (0.12f + 0.24f * k)
+                b.box(sx * hw * 0.935f, (floorY + wallTop) * 0.5f, rz, 0.03f, (wallTop - floorY) * 0.86f, 0.10f, STEEL_DARK[0], STEEL_DARK[1], STEEL_DARK[2], GlFormat.FLAG_MATTE)
+            }
+        }
+        // 앞판은 캡 뒤로 살짝 기울여 덤프 베드 느낌을 낸다.
+        b.box(0f, (floorY + wallTop) * 0.5f + 0.06f, boxFront - 0.03f, w * 0.96f, (wallTop - floorY) * 1.02f, 0.08f, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_CAR_PAINT)
+        // 뒤 게이트
+        b.box(0f, (floorY + wallTop) * 0.5f, boxBack + 0.04f, w * 0.94f, (wallTop - floorY) * 0.94f, 0.07f, color[0] * 0.85f, color[1] * 0.85f, color[2] * 0.85f, GlFormat.FLAG_CAR_PAINT)
+        // 섀시 + 바퀴(앞 1축 + 뒤 2축)
+        b.box(0f, h * 0.18f, 0f, w * 0.76f, h * 0.10f, l * 0.94f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+        for (sx in intArrayOf(-1, 1)) {
+            val frontZ = cabFront - 0.80f
+            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f)
+            wheel(b, sx * (hw - 0.07f), frontZ, 0.50f, 0.15f, CHROME)
+            for (rearZ in floatArrayOf(-l2 * 0.34f, -l2 * 0.66f)) {
+                wheel(b, sx * (hw - 0.07f), rearZ, 0.50f, 0.15f, CHROME)
+            }
+            b.box(sx * hw * 0.60f, h * 0.44f, cabFront - 0.10f, hw * 0.52f, 0.16f, 0.06f, HEADLIGHT[0], HEADLIGHT[1], HEADLIGHT[2], GlFormat.FLAG_EMISSIVE)
+            b.box(sx * hw * 0.60f, h * 0.52f, boxBack + 0.05f, 0.26f, 0.38f, 0.05f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
+        }
+        bumper(b, l, w, h, front = true)
+        exhaust(b, hw, l2, h)
+    }
+
+    /** 레미콘: 운전실 + 기울어진 회전 드럼 + 뒤 슈트. */
+    private fun buildMixer(b: MeshBuilder, l: Float, w: Float, h: Float, color: FloatArray) {
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        val cabFront = l2 * 0.985f
+        val cabRear = l2 * 0.50f
+        val cab = listOf(
+            Sec(cabRear, hw * 0.98f, h * 0.12f, h * 0.86f, 5.6f),
+            Sec(cabRear + 0.26f, hw, h * 0.10f, h * 0.92f, 6.2f),
+            Sec(cabFront - 0.50f, hw, h * 0.10f, h * 0.95f, 6.4f),
+            Sec(cabFront - 0.08f, hw * 0.995f, h * 0.11f, h * 0.90f, 5.6f),
+            Sec(cabFront, hw * 0.96f, h * 0.14f, h * 0.86f, 5.0f),
+        )
+        loft(b, cab, RING, color, GlFormat.FLAG_CAR_PAINT)
+        b.box(0f, h * 0.70f, cabFront + 0.012f, w * 0.80f, h * 0.24f, 0.03f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.999f, h * 0.70f, (cabRear + cabFront) * 0.5f + 0.22f, 0.02f, h * 0.18f, (cabFront - cabRear) * 0.40f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        }
+        // ---- 드럼: 뒤로 갈수록 가늘어지며 위로 솟는 원뿔 통(3단 튜브)
+        val drumFront = cabRear - 0.20f
+        val drumBack = -l2 * 0.92f
+        val drumY = h * 0.72f
+        tube(b, floatArrayOf(0f, drumY * 0.86f, drumFront), floatArrayOf(0f, drumY * 1.10f, drumFront - (drumFront - drumBack) * 0.45f), 0.78f, 1.02f, 12, STEEL, GlFormat.FLAG_MATTE)
+        tube(b, floatArrayOf(0f, drumY * 1.10f, drumFront - (drumFront - drumBack) * 0.45f), floatArrayOf(0f, drumY * 1.22f, drumBack), 1.02f, 0.62f, 12, STEEL, GlFormat.FLAG_MATTE)
+        // 드럼 띠(회전 무늬)
+        for (k in 0..2) {
+            val f = 0.22f + 0.26f * k
+            val z = drumFront + (drumBack - drumFront) * f
+            val y = drumY * (0.86f + 0.34f * f)
+            val r = 0.80f + 0.24f * f
+            tube(b, floatArrayOf(0f, y, z), floatArrayOf(0f, y, z - 0.10f), r * 1.02f, r * 1.02f, 12, STEEL_DARK, GlFormat.FLAG_MATTE)
+        }
+        // 뒤 슈트(원료 배출)
+        tube(b, floatArrayOf(0f, drumY * 0.72f, drumBack), floatArrayOf(0f, drumY * 0.42f, drumBack - 0.95f), 0.26f, 0.18f, 8, STEEL_DARK, GlFormat.FLAG_MATTE)
+        // 섀시 + 바퀴
+        b.box(0f, h * 0.20f, 0f, w * 0.76f, h * 0.10f, l * 0.94f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+        for (sx in intArrayOf(-1, 1)) {
+            val frontZ = cabFront - 0.85f
+            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f)
+            wheel(b, sx * (hw - 0.07f), frontZ, 0.50f, 0.15f, CHROME)
+            for (rearZ in floatArrayOf(-l2 * 0.30f, -l2 * 0.58f, -l2 * 0.82f)) {
+                wheel(b, sx * (hw - 0.07f), rearZ, 0.50f, 0.15f, CHROME)
+            }
+            b.box(sx * hw * 0.60f, h * 0.44f, cabFront - 0.10f, hw * 0.52f, 0.16f, 0.06f, HEADLIGHT[0], HEADLIGHT[1], HEADLIGHT[2], GlFormat.FLAG_EMISSIVE)
+            b.box(sx * hw * 0.60f, h * 0.46f, drumBack + 0.02f, 0.24f, 0.36f, 0.05f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
+        }
+        bumper(b, l, w, h, front = true)
+        exhaust(b, hw, l2, h)
     }
 
     /** 승용차·SUV: 곡면 차체 + 유리 캐빈 + 휀더 아치 + 바퀴. */
