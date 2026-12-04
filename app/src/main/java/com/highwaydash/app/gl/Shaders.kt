@@ -73,16 +73,18 @@ object Shaders {
                 // ---- 아스팔트: 자갈 노이즈 + 차선 방향 미세 줄무늬
                 float grain = hash(floor(vWorld.xz * 7.0)) * 0.16 + hash(floor(vWorld.xz * 31.0)) * 0.06;
                 base *= (0.86 + grain);
-                // 젖은 노면: 하이라이트가 길게 늘어난 반사광
+                // v0.9.0: 마른 노면에도 얇은 유광(레퍼런스의 매끈한 아스팔트) — 낮은 세기로 늘 깔고,
+                //        비가 오면 길게 늘어난 반사광으로 강해진다.
                 vec3 h = normalize(sunDir + viewDir);
                 float spec = pow(max(dot(n, h), 0.0), 60.0);
-                base += vec3(spec) * uWet * 1.9;
+                base += vec3(1.0, 0.97, 0.92) * spec * (0.26 + uWet * 1.9);
                 // 물웅덩이(젖은 노면) 얼룩
                 float puddle = smoothstep(0.72, 0.95, hash(floor(vWorld.xz * 0.8)));
                 base += vec3(0.05, 0.07, 0.10) * puddle * uWet;
                 // v0.6.0: 스침각(거의 눕어 보는 원거리 노면)에서 하늘빛이 비치는 젖은 반사
+                // v0.9.0: 마른 날에도 옅게 남겨 노면이 하늘을 살짝 받게 한다.
                 float fresRoad = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
-                base += mix(uSkyHorizon, uFogColor, 0.45) * fresRoad * uWet * 0.65;
+                base += mix(uSkyHorizon, uFogColor, 0.45) * fresRoad * (0.18 + uWet * 0.65);
             } else if (vFlag > 1.5 && vFlag < 2.5) {
                 // ---- 발광(표지판·가로등·건물 불빛·차선)
                 emissive = 1.0;
@@ -126,7 +128,11 @@ object Shaders {
                 float broad = pow(max(dot(n, h), 0.0), 26.0);
                 float body = max(dot(n, sunDir), 0.0);
                 base = vColor * (0.26 + 0.62 * body + 0.10 * ndv);
-                base = mix(base, sky, 0.16 + 0.55 * fres);
+                // v0.9.0: 메탈릭 도장 — 하늘·지평선 반사 비중을 높이고, 아래를 보는 반사에는
+                //        노면 반사(어두운 회색)를 섞어 금속 플레이크처럼 음영이 흐르게 한다.
+                base = mix(base, sky, 0.16 + 0.62 * fres);
+                float ground = clamp(-refl.y * 2.2, 0.0, 1.0);
+                base = mix(base, base * 0.62 + vec3(0.045, 0.050, 0.060), ground * 0.35 * (0.35 + fres));
                 base += sky * fres * 0.55;
                 base += vec3(1.0, 0.97, 0.90) * coat * (1.25 + 0.80 * uNight);
                 base += vec3(1.0) * broad * 0.10;

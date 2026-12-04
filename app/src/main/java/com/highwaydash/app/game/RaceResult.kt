@@ -97,7 +97,9 @@ object ResultCalculator {
         val track = sim.track
         val par = parSeconds(track, sim.car, sim.weather)
         val time = sim.totalTime
-        val avg = if (time <= 0.0) 0.0 else (sim.s / time) * 3.6
+        // v0.9.0: 평균 속도는 결승선까지의 거리로 계산한다(결승선 이후 빠져나간 거리는 뺀다).
+        val racedS = min(sim.s, track.finishS)
+        val avg = if (time <= 0.0) 0.0 else (racedS / time) * 3.6
         val finished = sim.status == RaceStatus.FINISHED
         val grade = grade(time, par, sim.collisions, sim.tows, finished)
         return RaceResult(
@@ -119,7 +121,7 @@ object ResultCalculator {
             collisions = sim.collisions,
             coins = sim.coins,
             tows = sim.tows,
-            distanceMeters = sim.s,
+            distanceMeters = racedS,
             grade = grade,
             score = score(
                 sim.nearMisses,

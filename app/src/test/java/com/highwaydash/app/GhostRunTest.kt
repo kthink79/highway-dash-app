@@ -129,7 +129,7 @@ class GhostRunTest {
         assertTrue(run!!.valid)
         assertEquals(sim.track.id, run.trackId)
         assertTrue("첫 표본은 출발 직후", abs(run.samples.first().s) < 30.0)
-        assertTrue("마지막 표본은 결승 근처", run.samples.last().s > sim.track.length - 60.0)
+        assertTrue("마지막 표본은 결승 근처", run.samples.last().s > sim.track.finishS - 60.0)
     }
 
     @Test

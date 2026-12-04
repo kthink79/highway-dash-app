@@ -41,7 +41,8 @@ class RaceSimTest {
         )
         run(sim, 120.0)
         assertEquals(RaceStatus.FINISHED, sim.status)
-        assertTrue("도달 거리", sim.s >= sim.track.length - 0.1)
+        // v0.9.0: 결승선은 트랙 끝 130m 앞으로 옮까, 통과 뒤 빠져나갈 길을 남겼다.
+        assertTrue("결승선 도달 거리", sim.s >= sim.track.finishS - 0.1)
         assertTrue("완주 시간 기록", sim.totalTime > 0.0)
     }
 

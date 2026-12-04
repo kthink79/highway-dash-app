@@ -202,7 +202,8 @@ fun RaceScreen(
                         headlights = sim.headlightsOn,
                     )
                 )
-                if (sim.status == RaceStatus.FINISHED) finished = true
+                // v0.9.0: 결승선을 지나 빠져나가는 주행이 끝났을 때만 결과 화면으로 넘긴다.
+                if (sim.finishSettled) finished = true
                 // v0.8.0: 룸미러·미니맵 캔버스는 2프레임(60fps 기기에서 30Hz)마다 갱신한다
                 // (v0.7.0 은 4프레임 = 15Hz 라 바늘이 눈에 띄게 끊겼다).
                 if (HudCadence.shouldTickCanvas(frame)) hudTick++
@@ -212,7 +213,8 @@ fun RaceScreen(
 
     LaunchedEffect(finished) {
         if (finished) {
-            delay(1700)
+            // v0.9.0: 결승선 이후 ~1.8초는 이미 차가 달려 빠져나갔다. 남은 전환만 짧게 둔다.
+            delay(700)
             val result = ResultCalculator.from(
                 sim,
                 ghostDelta = ghost?.finishDelta(sim.totalTime),
@@ -243,7 +245,7 @@ fun RaceScreen(
                         placeholder
                     } else {
                         view.onFailure = { glFailed = true }
-                        runCatching { view.setScene(course, car, paint) }
+                        runCatching { view.setScene(course, car, paint, tuning) }
                             .onFailure { glFailed = true }
                         appliedPaint[0] = paint
                         glView = view

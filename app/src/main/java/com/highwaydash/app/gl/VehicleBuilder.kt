@@ -6,6 +6,8 @@ import com.highwaydash.app.game.Decal
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.Spoiler
 import com.highwaydash.app.game.TrafficKind
+import com.highwaydash.app.game.TunePart
+import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.WheelStyle
 import kotlin.math.PI
 import kotlin.math.abs
@@ -397,7 +399,13 @@ object VehicleBuilder {
         bumper(b, l, w, h, front = false)
         exhaust(b, hw, l2, h)
 
-        // ---- 램프
+        // ---- v0.9.0 교통 차량도 도어 컷라인·그릴·램프 하우징을 넣어 사각형 덩어리로 보이지 않게 한다.
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * widthAt(body, l2 * 0.16f), belt * 0.52f, l2 * 0.16f, 0.02f, belt * 0.56f, 0.028f, 0.03f, 0.033f, 0.04f, GlFormat.FLAG_MATTE)
+            b.box(sx * widthAt(body, -l2 * 0.18f), belt * 0.52f, -l2 * 0.18f, 0.02f, belt * 0.52f, 0.028f, 0.03f, 0.033f, 0.04f, GlFormat.FLAG_MATTE)
+        }
+        b.box(0f, belt * 0.54f, l2 * 0.985f, w * 0.42f, belt * 0.18f, 0.04f, 0.03f, 0.033f, 0.04f, GlFormat.FLAG_RUBBER)
+        b.box(0f, belt * 0.56f, l2 * 0.995f, w * 0.38f, 0.02f, 0.02f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_CAR_PAINT)
         for (sx in intArrayOf(-1, 1)) {
             headlamp(b, sx, hw, l2, body)
             taillamp(b, sx, hw, l2, body)
@@ -544,19 +552,34 @@ object VehicleBuilder {
 
     // ================================================================ 플레이어
 
-    /** 플레이어 차량 메시. 차고 외관 설정이 반영된다. */
-    fun buildPlayer(car: CarSpec, paint: PaintSpec): GlMesh {
+    /**
+     * 플레이어 차량 메시. 차고 외관 설정과 **튜닝 단계**가 반영된다.
+     *
+     * v0.9.0: 그래픽 퀄리티 상향(도어 컷라인·손잡이·그릴 슬랫·램프 하우징·휠 스포크·캘리퍼·
+     * 메탈릭 트림)과 튜닝 레벨별 외형 변화(후드 덕트·인터쿨러·광폭 휠·부스트 탱크·
+     * 프론트 스플리터·사이드 스커트·리어 윙)를 한 메시에 담는다.
+     */
+    fun buildPlayer(car: CarSpec, paint: PaintSpec, tuning: Tuning = Tuning.STOCK): GlMesh {
         val color = floatArrayOf(paint.bodyColor.red, paint.bodyColor.green, paint.bodyColor.blue)
         val accent = floatArrayOf(car.accentColor.red, car.accentColor.green, car.accentColor.blue)
         val l = car.lengthM.toFloat()
         val w = car.widthM.toFloat()
+        // ---- v0.9.0 튜닝 단계(1=순정 ~ 5=만렙)
+        val engineLv = tuning.level(TunePart.ENGINE)
+        val turboLv = tuning.level(TunePart.TURBO)
+        val tireLv = tuning.level(TunePart.TIRES)
+        val nitroLv = tuning.level(TunePart.NITRO)
+        val chassisLv = tuning.level(TunePart.CHASSIS)
         val h = when (car.body) {
             BodyStyle.HATCH -> 1.46f
             BodyStyle.COUPE -> 1.28f
             BodyStyle.SUV -> 1.74f
             BodyStyle.MUSCLE -> 1.34f
         }
-        val wheelR = if (car.body == BodyStyle.SUV) 0.39f else 0.335f
+        // 타이어 튜닝: 광폭·대구경 휠(로워링은 차체 하단을 내려 표현한다)
+        val wheelR = (if (car.body == BodyStyle.SUV) 0.39f else 0.335f) * (1f + 0.008f * (tireLv - 1))
+        val wheelHW = 0.12f * (1f + 0.045f * (tireLv - 1))
+        val drop = 0.013f * (tireLv - 1)
         val belt = h * when (car.body) {
             BodyStyle.SUV -> 0.56f
             BodyStyle.COUPE -> 0.62f
@@ -567,15 +590,15 @@ object VehicleBuilder {
         val b = MeshBuilder(16_000)
 
         val body = listOf(
-            Sec(-l2, hw * 0.64f, h * 0.30f, belt * 0.76f, 2.2f),
-            Sec(-l2 * 0.93f, hw * 0.91f, h * 0.15f, belt * 0.94f, 2.9f),
-            Sec(-l2 * 0.80f, hw * 0.99f, h * 0.11f, belt * 1.01f, 3.2f),
-            Sec(-l2 * 0.45f, hw, h * 0.10f, belt * 1.03f, 3.4f),
-            Sec(0f, hw, h * 0.10f, belt, 3.4f),
-            Sec(l2 * 0.45f, hw, h * 0.10f, belt * 0.96f, 3.4f),
-            Sec(l2 * 0.80f, hw * 0.99f, h * 0.11f, belt * 0.88f, 3.0f),
-            Sec(l2 * 0.93f, hw * 0.91f, h * 0.15f, belt * 0.78f, 2.6f),
-            Sec(l2, hw * 0.64f, h * 0.26f, belt * 0.62f, 2.2f),
+            Sec(-l2, hw * 0.64f, h * 0.30f - drop, belt * 0.76f, 2.2f),
+            Sec(-l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.94f, 2.9f),
+            Sec(-l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 1.01f, 3.2f),
+            Sec(-l2 * 0.45f, hw, h * 0.10f - drop, belt * 1.03f, 3.4f),
+            Sec(0f, hw, h * 0.10f - drop, belt, 3.4f),
+            Sec(l2 * 0.45f, hw, h * 0.10f - drop, belt * 0.96f, 3.4f),
+            Sec(l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 0.88f, 3.0f),
+            Sec(l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.78f, 2.6f),
+            Sec(l2, hw * 0.64f, h * 0.26f - drop, belt * 0.62f, 2.2f),
         )
         loft(b, body, RING, color, GlFormat.FLAG_CAR_PAINT)
 
@@ -602,25 +625,116 @@ object VehicleBuilder {
             WheelStyle.DEEP_DISH -> floatArrayOf(0.86f, 0.72f, 0.34f)
         }
         val axle = l2 * 0.63f
+        // 튜닝 레벨이 높으면 캘리퍼가 보이고 림 스포크가 드러난다(휠/캘리퍼 디테일).
+        val caliper = when {
+            tireLv >= 3 -> floatArrayOf(0.86f, 0.16f, 0.15f)
+            tireLv >= 2 -> floatArrayOf(0.92f, 0.55f, 0.12f)
+            else -> floatArrayOf(0.22f, 0.23f, 0.25f)
+        }
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
                 wheelArch(b, sx * (hw + 0.004f), cz, wheelR)
-                wheel(b, sx * (hw - 0.055f), cz, wheelR, 0.12f, hub)
-                b.box(sx * (hw - 0.008f), h * 0.13f, 0f, 0.05f, h * 0.07f, l * 0.5f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
+                // 광폭 휠은 차체 밖으로 살짝 나와 휀더를 채운다.
+                val cx = sx * (hw - 0.055f + wheelHW * 0.18f * (tireLv - 1))
+                wheel(b, cx, cz, wheelR, wheelHW, hub, spokes = 5, caliper = caliper, face = sx)
+                b.box(sx * (hw - 0.008f), h * 0.13f - drop, 0f, 0.05f, h * 0.07f, l * 0.5f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
+                // 휀더 플레어(타이어 Lv.2+) — 아치 위를 감싸는 검은 몰딩
+                if (tireLv >= 2) {
+                    b.box(sx * (hw + 0.012f), wheelR * 1.12f, cz, 0.035f, wheelR * 0.30f, wheelR * 2.30f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
+                }
             }
         }
 
-        bumper(b, l, w, h, front = true)
-        bumper(b, l, w, h, front = false)
-        exhaust(b, hw, l2, h)
+        bumper(b, l, w, h, front = true, drop = drop)
+        bumper(b, l, w, h, front = false, drop = drop)
+        exhaust(b, hw, l2, h, twin = turboLv >= 4)
         for (sx in intArrayOf(-1, 1)) {
             headlamp(b, sx, hw, l2, body)
             taillamp(b, sx, hw, l2, body)
-            mirror(b, sx, hw, l2, belt, color)
+            mirror(b, sx, hw, l2, belt, color, indicator = true)
         }
         // 얇은 풀폭 테일 라이트 바 (현대차 느낌)
         b.box(0f, belt * 0.84f, -l2 * 0.925f, w * 0.46f, 0.035f, 0.05f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
+
+        // ---- v0.9.0 차체 디테일(그래픽 퀄리티): 도어 컷라인·손잡이·사이드 몰딩·연료 캡
+        bodyDetails(b, body, hw, l2, belt, h, l, color)
+        // ---- 앞 그릴·인테이크·램프 하우징
+        frontEndDetail(b, w, h, l2, belt, hw)
+        // ---- 뒤 디퓨저 핀·번호판 하우징
+        rearEndDetail(b, w, h, l2, belt, hw, drop)
+
+        // ================================================================ 튜닝 외형
+        // 엔진: 후드 덕트(2 → 4단계에서 커진다)
+        if (engineLv >= 2) {
+            val ventW = if (engineLv >= 4) 0.26f else 0.17f
+            for (sx in intArrayOf(-1, 1)) {
+                val z = l2 * 0.62f
+                val y = topAt(body, z) + 0.012f
+                b.box(sx * w * 0.20f, y, z, ventW, 0.035f, l * 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                b.box(sx * w * 0.20f, y + 0.02f, z, ventW * 0.72f, 0.02f, l * 0.07f, 0.02f, 0.02f, 0.025f, GlFormat.FLAG_MATTE)
+            }
+        }
+        if (engineLv >= 5) {
+            // 후드 스쿠프(중앙) + 후드 핀
+            val z = l2 * 0.52f
+            val y = topAt(body, z) + 0.03f
+            b.box(0f, y, z, w * 0.30f, 0.09f, l * 0.16f, color[0] * 0.92f, color[1] * 0.92f, color[2] * 0.92f, GlFormat.FLAG_CAR_PAINT)
+            b.box(0f, y + 0.02f, z + l * 0.075f, w * 0.24f, 0.05f, 0.03f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+        }
+        // 터보: 인터쿨러(앞 범퍼 아래 은색 그물)
+        if (turboLv >= 2) {
+            val y = h * 0.20f - drop
+            b.box(0f, y, l2 * 0.965f, w * 0.62f, h * 0.075f, 0.05f, STEEL[0], STEEL[1], STEEL[2], GlFormat.FLAG_MATTE)
+            for (k in -2..2) {
+                b.box(0f, y + k * h * 0.016f, l2 * 0.975f, w * 0.58f, 0.012f, 0.02f, STEEL_DARK[0], STEEL_DARK[1], STEEL_DARK[2], GlFormat.FLAG_MATTE)
+            }
+        }
+        // 니트로: 부스트 탱크(뒤 범퍼 아래 크롬 통 두 개) + 만렙이면 화염 노즐
+        if (nitroLv >= 2) {
+            for (sx in intArrayOf(-1, 1)) {
+                tube(
+                    b,
+                    floatArrayOf(sx * hw * 0.36f, h * 0.20f - drop, -l2 * 0.72f),
+                    floatArrayOf(sx * hw * 0.36f, h * 0.20f - drop, -l2 * 0.98f),
+                    0.085f, 0.085f, 10, CHROME, GlFormat.FLAG_CAR_PAINT,
+                )
+            }
+            if (nitroLv >= 4) {
+                for (sx in intArrayOf(-1, 1)) {
+                    val x = sx * hw * 0.36f
+                    val y = h * 0.20f - drop
+                    b.box(x, y, -l2 * 1.005f, 0.19f, 0.19f, 0.05f, 0.20f, 0.55f, 1.0f, GlFormat.FLAG_EMISSIVE)
+                }
+            }
+        }
+        // 섀시: 프론트 스플리터 → 사이드 스커트 → 리어 윙 순으로 커진다
+        if (chassisLv >= 2) {
+            b.box(0f, h * 0.045f - drop, l2 * 0.955f, w * 0.92f, 0.045f, l * 0.19f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            for (sx in intArrayOf(-1, 1)) {
+                b.box(sx * w * 0.42f, h * 0.05f - drop, l2 * 0.80f, 0.05f, 0.09f, l * 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+        }
+        if (chassisLv >= 3) {
+            for (sx in intArrayOf(-1, 1)) {
+                b.box(sx * (hw + 0.015f), h * 0.085f - drop, 0f, 0.06f, 0.10f, l * 0.44f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+        }
+        if (chassisLv >= 4) {
+            val wingZ = -l2 * 0.90f
+            val wingY = belt * 1.02f + 0.30f
+            for (sx in intArrayOf(-1, 1)) {
+                b.box(sx * hw * 0.62f, wingY - 0.16f, wingZ, 0.06f, 0.34f, 0.09f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+            roundedSlab(b, 0f, wingY, wingZ, hw * 0.96f, 0.16f, 3.0f, 0.055f, accent, GlFormat.FLAG_CAR_PAINT)
+            for (sx in intArrayOf(-1, 1)) {
+                b.box(sx * hw * 0.94f, wingY - 0.04f, wingZ, 0.035f, 0.16f, 0.30f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+            }
+        }
+        // 루프 안테나(상어 지느러미) — 모든 차량 공통 디테일
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.42f, h * 0.995f, -l2 * 0.28f, 0.07f, 0.06f, 0.16f, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_CAR_PAINT)
+        }
 
         // ---- 데칼
         when (paint.decal) {
@@ -810,7 +924,20 @@ object VehicleBuilder {
     }
 
     /** 12각 원통 바퀴 + 림. cx 는 바퀴 중심 x, cz 는 앞뒤 위치. */
-    private fun wheel(b: MeshBuilder, cx: Float, cz: Float, r: Float, halfW: Float, hub: FloatArray) {
+    private fun wheel(
+        b: MeshBuilder,
+        cx: Float,
+        cz: Float,
+        r: Float,
+        halfW: Float,
+        hub: FloatArray,
+        /** 0 이면 매끈한 림 디스크, 5~6 이면 스포크가 드러난다(플레이어 차량). */
+        spokes: Int = 0,
+        /** 캘리퍼 색. null 이면 그리지 않는다. */
+        caliper: FloatArray? = null,
+        /** 바깥면 방향(+1 오른쪽, -1 왼쪽). */
+        face: Int = 1,
+    ) {
         val segs = 12
         val cy = r
         for (j in 0 until segs) {
@@ -851,9 +978,9 @@ object VehicleBuilder {
             }
         }
         // 림 디스크(바깥면)
-        for (face in intArrayOf(-1, 1)) {
-            val x = cx + face * (halfW - 0.005f)
-            val nx = face.toFloat()
+        for (f in intArrayOf(-1, 1)) {
+            val x = cx + f * (halfW - 0.005f)
+            val nx = f.toFloat()
             val rimR = r * 0.58f
             for (j in 0 until segs) {
                 val a0 = 2.0 * PI * j / segs
@@ -862,6 +989,29 @@ object VehicleBuilder {
                 b.vertex(x, cy + sin(a0).toFloat() * rimR, cz + cos(a0).toFloat() * rimR, nx, 0f, 0f, hub[0], hub[1], hub[2], GlFormat.FLAG_MATTE)
                 b.vertex(x, cy + sin(a1).toFloat() * rimR, cz + cos(a1).toFloat() * rimR, nx, 0f, 0f, hub[0], hub[1], hub[2], GlFormat.FLAG_MATTE)
             }
+            // v0.9.0 스포크(바깥면): 허브에서 림까지 뻗는 가는 살 — 유광 휠처럼 보인다.
+            if (spokes > 0 && f == face) {
+                val nxv = f.toFloat()
+                for (k in 0 until spokes) {
+                    val a = 2.0 * PI * k / spokes + 0.35
+                    val a0 = a - 0.075
+                    val a1 = a + 0.075
+                    val r0 = r * 0.16f
+                    val r1 = r * 0.55f
+                    val p0 = floatArrayOf(x, cy + sin(a0).toFloat() * r0, cz + cos(a0).toFloat() * r0)
+                    val p1 = floatArrayOf(x, cy + sin(a1).toFloat() * r0, cz + cos(a1).toFloat() * r0)
+                    val p2 = floatArrayOf(x, cy + sin(a1).toFloat() * r1, cz + cos(a1).toFloat() * r1)
+                    val p3 = floatArrayOf(x, cy + sin(a0).toFloat() * r1, cz + cos(a0).toFloat() * r1)
+                    quadN(b, p0, p1, p2, p3, floatArrayOf(nxv, 0f, 0f), floatArrayOf(nxv, 0f, 0f), floatArrayOf(nxv, 0f, 0f), floatArrayOf(nxv, 0f, 0f), hub, GlFormat.FLAG_CAR_PAINT)
+                }
+                // 허브 캡
+                b.box(x + nxv * 0.01f, cy, cz, 0.02f, r * 0.20f, r * 0.20f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_CAR_PAINT)
+            }
+        }
+        // v0.9.0 브레이크 캘리퍼 — 림 뒤에서 살짝 보이는 색 블록
+        if (caliper != null) {
+            val x = cx + face * (halfW - 0.075f)
+            b.box(x, cy + r * 0.14f, cz + r * 0.58f, 0.055f, r * 0.42f, r * 0.26f, caliper[0], caliper[1], caliper[2], GlFormat.FLAG_CAR_PAINT)
         }
     }
 
@@ -894,31 +1044,34 @@ object VehicleBuilder {
     }
 
     /** 범퍼(앞/뒤) + 스플리터/디퓨저. 차체 곡면 안쪽에 붙도록 배치한다. */
-    private fun bumper(b: MeshBuilder, l: Float, w: Float, h: Float, front: Boolean) {
+    private fun bumper(b: MeshBuilder, l: Float, w: Float, h: Float, front: Boolean, drop: Float = 0f) {
         val l2 = l * 0.5f
         val dir = if (front) 1f else -1f
         val z = dir * l2 * 0.82f
         val bw = w * (if (front) 0.88f else 0.90f)
         // 하단 밸런스(차체 아래로 살짝 나오는 검은 몰딩)
-        b.box(0f, h * 0.115f, z, bw, h * 0.11f, l * 0.13f, DARK[0] * 1.1f, DARK[1] * 1.1f, DARK[2] * 1.1f, GlFormat.FLAG_RUBBER)
+        b.box(0f, h * 0.115f - drop, z, bw, h * 0.11f, l * 0.13f, DARK[0] * 1.1f, DARK[1] * 1.1f, DARK[2] * 1.1f, GlFormat.FLAG_RUBBER)
         if (front) {
             // 스플리터 립
-            b.box(0f, h * 0.055f, z + l2 * 0.05f, bw * 0.96f, h * 0.035f, l * 0.16f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            b.box(0f, h * 0.055f - drop, z + l2 * 0.05f, bw * 0.96f, h * 0.035f, l * 0.16f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
         } else {
             // 리어 디퓨저 핀
             for (k in -1..1) {
-                b.box(k * w * 0.22f, h * 0.085f, z - l2 * 0.055f, w * 0.025f, h * 0.08f, l * 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                b.box(k * w * 0.22f, h * 0.085f - drop, z - l2 * 0.055f, w * 0.025f, h * 0.08f, l * 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
             }
         }
     }
 
-    /** 듀얼 머플러(좌우 한 쌍). */
-    private fun exhaust(b: MeshBuilder, hw: Float, l2: Float, h: Float) {
+    /** 머플러. [twin] 이면 좌우 각 두 개(트윈 머플러)로 늘어난다. */
+    private fun exhaust(b: MeshBuilder, hw: Float, l2: Float, h: Float, twin: Boolean = false) {
+        val offsets = if (twin) floatArrayOf(0.44f, 0.70f) else floatArrayOf(0.58f)
         for (sx in intArrayOf(-1, 1)) {
-            val x = sx * hw * 0.58f
-            val y = h * 0.13f
-            tube(b, floatArrayOf(x, y, -l2 * 0.90f), floatArrayOf(x, y, -l2 * 1.03f), 0.055f, 0.062f, 8, CHROME, GlFormat.FLAG_MATTE)
-            tube(b, floatArrayOf(x, y, -l2 * 1.00f), floatArrayOf(x, y, -l2 * 1.005f), 0.048f, 0.048f, 8, DARK, GlFormat.FLAG_RUBBER)
+            for (o in offsets) {
+                val x = sx * hw * o
+                val y = h * 0.13f
+                tube(b, floatArrayOf(x, y, -l2 * 0.90f), floatArrayOf(x, y, -l2 * 1.03f), 0.055f, 0.062f, 8, CHROME, GlFormat.FLAG_MATTE)
+                tube(b, floatArrayOf(x, y, -l2 * 1.00f), floatArrayOf(x, y, -l2 * 1.005f), 0.048f, 0.048f, 8, DARK, GlFormat.FLAG_RUBBER)
+            }
         }
     }
 
@@ -964,8 +1117,8 @@ object VehicleBuilder {
         b.box(sx * localW * 0.60f, top - 0.090f, z, localW * 0.52f, 0.080f, 0.08f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
     }
 
-    /** 입체 사이드 미러. */
-    private fun mirror(b: MeshBuilder, sx: Int, hw: Float, l2: Float, belt: Float, color: FloatArray) {
+    /** 입체 사이드 미러(스토크·하우징·거울면·방향지시등). */
+    private fun mirror(b: MeshBuilder, sx: Int, hw: Float, l2: Float, belt: Float, color: FloatArray, indicator: Boolean = false) {
         val z = l2 * 0.40f
         // 도어 숄더에서 창틀 쪽으로 뻗는 짧은 스토크
         tube(
@@ -977,6 +1130,89 @@ object VehicleBuilder {
         // 미러 하우징.
         b.box(sx * (hw + 0.08f), belt * 1.06f, z - 0.01f, 0.11f, 0.09f, 0.19f, color[0], color[1], color[2], GlFormat.FLAG_CAR_PAINT)
         b.box(sx * (hw + 0.115f), belt * 1.06f, z - 0.06f, 0.03f, 0.07f, 0.10f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        // 아래쪽 크롬 몰딩 + 방향지시등 띠(플레이어 차량)
+        b.box(sx * (hw + 0.08f), belt * 1.01f, z - 0.01f, 0.09f, 0.014f, 0.16f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
+        if (indicator) {
+            b.box(sx * (hw + 0.135f), belt * 1.06f, z - 0.075f, 0.012f, 0.035f, 0.045f, 1.0f, 0.72f, 0.18f, GlFormat.FLAG_EMISSIVE)
+        }
+    }
+
+    // ================================================================ 디테일(부품)
+
+    /**
+     * v0.9.0: 도어 컷라인·손잡이·사이드 몰딩·트렁크 컷라인.
+     * 곡면 위에 2cm 두께로 얇게 붙여, 멀리서도 차체가 한 덩어리 금속으로만 보이지 않게 한다.
+     */
+    private fun bodyDetails(
+        b: MeshBuilder,
+        body: List<Sec>,
+        hw: Float,
+        l2: Float,
+        belt: Float,
+        h: Float,
+        l: Float,
+        color: FloatArray,
+    ) {
+        val seam = floatArrayOf(0.035f, 0.038f, 0.045f)
+        for (sx in intArrayOf(-1, 1)) {
+            // 앞/뒤 도어 컷라인
+            for (z in floatArrayOf(l2 * 0.20f, -l2 * 0.14f)) {
+                val surf = widthAt(body, z)
+                b.box(sx * surf, belt * 0.55f, z, 0.022f, belt * 0.66f, 0.03f, seam[0], seam[1], seam[2], GlFormat.FLAG_MATTE)
+            }
+            // 도어 손잡이(크롬)
+            for (z in floatArrayOf(l2 * 0.04f, -l2 * 0.28f)) {
+                val surf = widthAt(body, z)
+                b.box(sx * (surf + 0.014f), belt * 0.80f, z, 0.026f, 0.042f, 0.22f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_CAR_PAINT)
+            }
+            // 사이드 몰딩(허리 아래 크롬 띠)
+            b.box(sx * (hw - 0.004f), h * 0.24f, 0f, 0.03f, 0.03f, l * 0.52f, CHROME[0] * 0.7f, CHROME[1] * 0.7f, CHROME[2] * 0.7f, GlFormat.FLAG_CAR_PAINT)
+            // 연료 캡
+            b.box(sx * (widthAt(body, -l2 * 0.30f) + 0.006f), belt * 0.66f, -l2 * 0.34f, 0.018f, 0.10f, 0.10f, CHROME[0] * 0.8f, CHROME[1] * 0.8f, CHROME[2] * 0.8f, GlFormat.FLAG_CAR_PAINT)
+        }
+        // 트렁크/후드 컷라인(윗면)
+        for (z in floatArrayOf(-l2 * 0.60f, l2 * 0.30f)) {
+            val y = topAt(body, z) + 0.006f
+            b.box(0f, y, z, widthAt(body, z) * 1.1f, 0.012f, 0.02f, seam[0], seam[1], seam[2], GlFormat.FLAG_MATTE)
+        }
+        // 지붕 레일(도장색 얇은 띠)
+        b.box(0f, h * 1.0f, -l2 * 0.05f, hw * 0.62f, 0.012f, l * 0.20f, color[0] * 0.86f, color[1] * 0.86f, color[2] * 0.86f, GlFormat.FLAG_CAR_PAINT)
+    }
+
+    /** v0.9.0: 앞 그릴(슬랫)·하단 인테이크·안개등·램프 하우징. */
+    private fun frontEndDetail(b: MeshBuilder, w: Float, h: Float, l2: Float, belt: Float, hw: Float) {
+        val faceZ = l2 * 0.985f
+        // 램프 하우징(검은 베젤) — 발광 램프 바 뒤에 깔려 램프가 떠 보이지 않는다.
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.60f, belt * 0.90f, faceZ - 0.01f, w * 0.34f, 0.11f, 0.05f, 0.03f, 0.035f, 0.045f, GlFormat.FLAG_MATTE)
+        }
+        // 중앙 그릴(검은 그물 + 크롬 슬랫 4줄)
+        b.box(0f, belt * 0.52f, faceZ, w * 0.46f, belt * 0.20f, 0.05f, 0.025f, 0.03f, 0.038f, GlFormat.FLAG_RUBBER)
+        for (k in 0..3) {
+            b.box(0f, belt * (0.44f + 0.052f * k), faceZ + 0.012f, w * 0.44f, 0.014f, 0.03f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_CAR_PAINT)
+        }
+        // 하단 인테이크 + 안개등
+        b.box(0f, h * 0.19f, faceZ, w * 0.66f, h * 0.07f, 0.05f, 0.03f, 0.033f, 0.04f, GlFormat.FLAG_RUBBER)
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * w * 0.34f, h * 0.20f, faceZ + 0.01f, 0.16f, 0.06f, 0.035f, HEADLIGHT[0] * 0.8f, HEADLIGHT[1] * 0.8f, HEADLIGHT[2] * 0.8f, GlFormat.FLAG_EMISSIVE)
+        }
+        // 번호판 자리
+        b.box(0f, h * 0.24f, faceZ + 0.02f, 0.46f, 0.12f, 0.03f, 0.86f, 0.86f, 0.80f, GlFormat.FLAG_EMISSIVE)
+    }
+
+    /** v0.9.0: 뒤 디퓨저 핀·테일 램프 하우징·번호판 하우징. */
+    private fun rearEndDetail(b: MeshBuilder, w: Float, h: Float, l2: Float, belt: Float, hw: Float, drop: Float) {
+        val faceZ = -l2 * 0.985f
+        for (sx in intArrayOf(-1, 1)) {
+            b.box(sx * hw * 0.60f, belt * 0.90f, faceZ + 0.01f, w * 0.32f, 0.10f, 0.04f, 0.03f, 0.035f, 0.045f, GlFormat.FLAG_MATTE)
+        }
+        // 디퓨저(검은 판 + 세로 핀 4개)
+        b.box(0f, h * 0.075f - drop, faceZ + 0.06f, w * 0.80f, 0.035f, 0.20f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+        for (k in -2..2) {
+            b.box(k * w * 0.14f, h * 0.075f - drop, faceZ + 0.06f, 0.022f, 0.075f, 0.18f, DARK[0] * 0.8f, DARK[1] * 0.8f, DARK[2] * 0.8f, GlFormat.FLAG_RUBBER)
+        }
+        // 번호판 하우징
+        b.box(0f, h * 0.26f, faceZ + 0.01f, 0.52f, 0.16f, 0.03f, 0.06f, 0.065f, 0.075f, GlFormat.FLAG_RUBBER)
     }
 
     /** 튜브(기둥·암·머플러). p0 -> p1 방향으로 원기둥을 만든다. */

@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.util.Log
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.PaintSpec
+import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.route.Track
 
 /**
@@ -39,9 +40,9 @@ class HighwayGlView(context: Context) : GLSurfaceView(context) {
         glRenderer.onFailure = { post { notifyFailure() } }
     }
 
-    fun setScene(track: Track, car: CarSpec, paint: PaintSpec) {
+    fun setScene(track: Track, car: CarSpec, paint: PaintSpec, tuning: Tuning = Tuning.STOCK) {
         try {
-            glRenderer.setScene(track, car, paint)
+            glRenderer.setScene(track, car, paint, tuning)
             requestRender()
         } catch (t: Throwable) {
             // 장면 준비 단계에서 무엇이 터져도 앱을 죽이지 않고 2D 폴백으로 넘긴다.

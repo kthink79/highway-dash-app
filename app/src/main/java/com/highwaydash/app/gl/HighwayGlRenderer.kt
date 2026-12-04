@@ -11,6 +11,7 @@ import com.highwaydash.app.game.ItemType
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceStatus
 import com.highwaydash.app.game.TrafficKind
+import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.route.Track
 import java.nio.ByteBuffer
@@ -85,6 +86,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     @Volatile
     private var paint: PaintSpec = PaintSpec.DEFAULT
 
+    /** v0.9.0: 튜닝 단계별 차량 외형(후드 덕트·인터쿨러·광폭 휠·윙). */
+    @Volatile
+    private var tuning: Tuning = Tuning.STOCK
+
     @Volatile
     private var sceneDirty = true
 
@@ -135,11 +140,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private var camYaw = 0.0
     private var lastNanos = 0L
 
-    fun setScene(track: Track, car: CarSpec, paint: PaintSpec) {
+    fun setScene(track: Track, car: CarSpec, paint: PaintSpec, tuning: Tuning = Tuning.STOCK) {
         try {
             this.track = track
             this.car = car
             this.paint = paint
+            this.tuning = tuning
             this.sceneDirty = true
             this.camX = Double.NaN
         } catch (t: Throwable) {
@@ -335,8 +341,26 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         scene?.road?.draw(p)
         scene?.scenery?.draw(p)
 
+        // ---- v0.9.0 정적 방향성 그림자(가로수·건물·방음벽·가로등)
+        //      태양 방향으로 길게 누운 그림자를 알파 혼합으로 노면 위에 깐다.
+        scene?.shadows?.let { sh ->
+            if (sh.vertexCount > 0) {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glDepthMask(false)
+                GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
+                GLES20.glPolygonOffset(-1.0f, -12.0f)
+                GLES20.glUniform1f(p.uniform("uAlpha"), STATIC_SHADOW_ALPHA)
+                sh.draw(p)
+                GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+                GLES20.glDepthMask(true)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                GLES20.glUniform1f(p.uniform("uAlpha"), 1f)
+            }
+        }
+
         // ---- v0.7.0 안내판 글자(실제 노선·목적지·남은 거리)
-        drawSignText()
+        drawSignText(st)
 
         // ---- v0.6.0 차량 접지 그림자(아메비언트 오클루전) — 차체가 노면에 붙어 보이게 한다
         drawContactShadows(p, t, st, playerX, playerZ, h)
@@ -399,6 +423,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
 
         /** 그림자 한 겹의 알파(세 겹을 겹쳐 가운데가 진해진다). */
         const val SHADOW_ALPHA = 0.12f
+
+        /** v0.9.0: 정적 지형 그림자 한 겹의 알파. */
+        const val STATIC_SHADOW_ALPHA = 0.20f
+
+        /** v0.9.0: 안내판을 이 거리 안에서 지나갈 때는 글자판을 그리지 않는다(화면을 덮는 순간 방지). */
+        const val GANTRY_TEXT_CULL_M = 18.0
     }
 
     // ---------------------------------------------------------------- 접지 그림자
@@ -441,6 +471,22 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             layer(x, z, hd, halfLen * 0.70, halfWid * 0.74)
         }
         blob(playerX, playerZ, heading, c.lengthM / 2, c.widthM / 2)
+        // v0.9.0: 태양 방향으로 길게 누운 그림자(방향성 그림자 패스) — 차체 옆으로 비스듬히 뻗는다.
+        fun sunShadow(x: Double, z: Double, hd: Double, halfLen: Double, halfWid: Double) {
+            val rx = ViewRig.rightX(hd)
+            val rz = ViewRig.rightZ(hd)
+            val dx = 0.42
+            val dz = 0.91
+            val reach = halfLen * 1.8 + 1.2
+            val w0 = halfWid
+            val w1 = halfWid * 0.78
+            val p0 = floatArrayOf((x - rx * w0).toFloat(), SHADOW_Y, (z - rz * w0).toFloat())
+            val p1 = floatArrayOf((x + rx * w0).toFloat(), SHADOW_Y, (z + rz * w0).toFloat())
+            val p2 = floatArrayOf((x + dx * reach + rx * w1).toFloat(), SHADOW_Y, (z + dz * reach + rz * w1).toFloat())
+            val p3 = floatArrayOf((x + dx * reach - rx * w1).toFloat(), SHADOW_Y, (z + dz * reach - rz * w1).toFloat())
+            b.quad(p0, p1, p2, p3, 0f, 1f, 0f, 0.02f, 0.025f, 0.035f, GlFormat.FLAG_SHADOW)
+        }
+        sunShadow(playerX, playerZ, heading, c.lengthM / 2, c.widthM / 2)
         for (v in st.traffic) {
             // 그림자는 가까운 차만(면 단위가 커 먼 그림자는 보이지 않는다)
             if (v.s < st.s - 40.0 || v.s > st.s + 220.0) continue
@@ -450,6 +496,12 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
                 ViewRig.worldX(tp, lat), ViewRig.worldZ(tp, lat), tp.heading,
                 v.kind.lengthM / 2, v.kind.widthM / 2,
             )
+            if (v.s < st.s + 120.0) {
+                sunShadow(
+                    ViewRig.worldX(tp, lat), ViewRig.worldZ(tp, lat), tp.heading,
+                    v.kind.lengthM / 2, v.kind.widthM / 2,
+                )
+            }
         }
         shadowMesh.update(b.build())
 
@@ -547,9 +599,13 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     }
 
     /** 텍스처를 바인딩해 판 판면을 그린다(깊이 테스트는 유지, 깊이 쓰기는 꺼서 겹침 방지). */
-    private fun drawSignText() {
+    private fun drawSignText(st: GlFrameState) {
         if (signBatches.isEmpty()) return
         val tp = textProgram ?: return
+        // v0.9.0: 상단 안내판을 바로 아래에서 지나가는 순간에는 글자판을 건너뛴다.
+        //         카메라가 판 바로 밑을 지나면 텍스처가 화면 전체로 늘어나 앞을 가리기 때문이다.
+        val gantries = scene?.gantryS ?: emptyList()
+        if (gantries.any { abs(it - st.s) < GANTRY_TEXT_CULL_M }) return
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDepthMask(false)
@@ -573,7 +629,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
 
     private fun buildPlayerMesh(): GlMesh? {
         val c = car ?: return null
-        return VehicleBuilder.buildPlayer(c, paint).also { it.upload() }
+        return VehicleBuilder.buildPlayer(c, paint, tuning).also { it.upload() }
     }
 
     /**

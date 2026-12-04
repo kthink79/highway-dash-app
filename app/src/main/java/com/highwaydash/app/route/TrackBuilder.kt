@@ -84,6 +84,14 @@ class Track(
     val surfaces: List<SurfaceSpan> = emptyList(),
 ) {
     /**
+     * 결승선을 지나서도 차가 빠져나갈 수 있도록 트랙 끝에 남겨 두는 거리(m).
+     * 200km/h(55m/s)로 달려도 2초 남짓 달릴 수 있는 길이다.
+     */
+    companion object {
+        const val FINISH_RUNOUT_M = 130.0
+    }
+
+    /**
      * 안내판 표지. OSRM 표지가 없으면(내장·오프라인 경로) 지형 지명(IC·산·다리)을
      * 그대로 쓴다. 출발·도착 지점 자체는 표지에서 뺀다.
      */
@@ -95,12 +103,19 @@ class Track(
 
     val length: Double get() = points.last().s
 
+    /**
+     * v0.9.0: 결승선 위치(m).
+     *
+     * 트랙 끝에서 [FINISH_RUNOUT_M]m 앞에 둔다 — 결승선을 통과한 차가 도로가 끝나기 전에
+     * 빠져나갈 길을 남겨, 결과 화면 전환 동안 차가 결승선에 박힌 채 멈추지 않는다.
+     */
+    val finishS: Double get() = (length - FINISH_RUNOUT_M).coerceAtLeast(length * 0.80)
+
     /** 기준 폭(프로파일 생성에 쓴 대표 차선 수). 런타임 폭은 [widthAt]을 쓴다. */
     val width: Double get() = lanes * laneWidthM
 
     /** [s] 위치의 실제 차선 수(테이퍼 구간에서는 소수). */
     fun lanesAt(s: Double): Double = laneProfile.lanesAt(s)
-
     /** [s] 위치의 도로 반폭(m). 가드레일·차선 배치는 모두 이 값을 쓴다. */
     fun halfWidthAt(s: Double): Double = laneProfile.halfWidthAt(s)
 

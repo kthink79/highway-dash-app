@@ -198,13 +198,14 @@ class RouteRepository {
 
     private fun estimateLanes(kmh: Double, name: String, ref: String): Int {
         var lanes = RoadClass.fromSpeed(kmh).lanes
-        if (kmh >= 88.0) lanes += 1
+        // v0.9.0: 속도로 보아 8차로급인 고속·자동차전용도로를 6차로로 줄여 그리지 않도록 상한을 8로 넓혔다.
+        if (kmh >= 100.0) lanes += 2 else if (kmh >= 88.0) lanes += 1
         if (kmh < 34.0) lanes -= 1
         val text = (name + " " + ref).lowercase()
         if (text.contains("ic") || text.contains("jc") || text.contains("나들목") || text.contains("분기")) {
             lanes += 1
         }
-        return lanes.coerceIn(2, 6)
+        return lanes.coerceIn(2, 8)
     }
 
     private fun meanSpeedOfLeg(leg: JSONObject): Double {
@@ -226,24 +227,26 @@ class RouteRepository {
 
     /**
      * OSM `lanes` 태그를 경로 전체에 걸쳐 몇 지점만 조회한다(최대 4초).
-     * 조회 지점은 경로를 8등분한 곳이며, 실패한 지점은 건너뛴다.
+     * 조회 지점은 경로를 10등분한 곳이며, 실패한 지점은 건너뛴다.
+     * v0.9.0: 반경을 45m → 32m 로 좁혀 옆 블록의 큰 도로를 주워 오지 않게 하고,
+     *         응답에 후보 way 를 여러 개(4개) 받아 본선을 골라낸다.
      */
     private suspend fun fetchLaneTags(route: RouteGeometry): List<OsmLane> {
         val pts = route.points
         if (pts.size < 2) return emptyList()
         val deadline = System.currentTimeMillis() + 4000L
         val out = ArrayList<OsmLane>()
-        val probes = 8
+        val probes = 10
         for (k in 0 until probes) {
             if (System.currentTimeMillis() > deadline) break
             val idx = (pts.size - 1) * k / (probes - 1)
             val p = pts[idx]
-            val query = "[out:json][timeout:3];way(around:45," +
+            val query = "[out:json][timeout:3];way(around:32," +
                 NumFmt.fixed(p.lat, 5) + "," + NumFmt.fixed(p.lon, 5) +
-                ")[\"highway\"][\"lanes\"];out tags center 2;"
+                ")[\"highway\"];out tags center 4;"
             val url = "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
             val body = httpGet(url, USER_AGENT, connectMs = 1200, readMs = 2200) ?: continue
-            val lanes = runCatching { parseLanes(body) }.getOrNull() ?: continue
+            val lanes = runCatching { parseLanes(body, p.lat, p.lon) }.getOrNull() ?: continue
             val fraction = idx.toDouble() / (pts.size - 1)
             out.add(OsmLane(fraction, lanes, "OSM"))
         }
@@ -254,17 +257,42 @@ class RouteRepository {
         }
     }
 
-    private fun parseLanes(body: String): Int? {
+    /**
+     * OSM 응답에서 이 지점의 차로 수를 추린다.
+     *
+     * v0.9.0: 후보 way 를 모두 읽어 [LaneTags] 에 넘긴다(해석 규칙은 그쪽에 모여 있다).
+     * 예전에는 반경 안의 첫 way 하나만 읽어, 나들목·측도가 먼저 잡히면 실제 넓은 본선이
+     * 좁게 그려졌다.
+     */
+    internal fun parseLanes(body: String, probeLat: Double = Double.NaN, probeLon: Double = Double.NaN): Int? {
         val root = JSONObject(body)
         val elements = root.optJSONArray("elements") ?: return null
+        val candidates = ArrayList<LaneTags.Candidate>(elements.length())
         for (i in 0 until elements.length()) {
-            val tags = elements.optJSONObject(i)?.optJSONObject("tags") ?: continue
-            val raw = tags.optString("lanes")
-            val first = raw.split(';').firstOrNull()?.trim() ?: continue
-            val v = first.toDoubleOrNull() ?: continue
-            if (v in 1.0..10.0) return kotlin.math.round(v).toInt()
+            val el = elements.optJSONObject(i) ?: continue
+            val tags = el.optJSONObject("tags") ?: continue
+            val lanes = LaneTags.lanesFromTags(
+                tags.optString("lanes").takeIf { it.isNotBlank() },
+                tags.optString("lanes:forward").takeIf { it.isNotBlank() },
+                tags.optString("lanes:backward").takeIf { it.isNotBlank() },
+            ) ?: continue
+            val center = el.optJSONObject("center")
+            val dist = if (center != null && probeLat.isFinite() && probeLon.isFinite()) {
+                groundDistanceM(probeLat, probeLon, center.optDouble("lat"), center.optDouble("lon"))
+            } else {
+                18.0
+            }
+            candidates.add(LaneTags.Candidate(lanes, dist, tags.optString("highway")))
         }
-        return null
+        return LaneTags.choose(candidates)
+    }
+
+    /** 두 좌표의 지면 거리(m) — 작은 거리(수십 m)만 쓰므로 평면 근사. */
+    private fun groundDistanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        if (!lat2.isFinite() || !lon2.isFinite()) return 18.0
+        val dLat = (lat2 - lat1) * 111_320.0
+        val dLon = (lon2 - lon1) * 111_320.0 * kotlin.math.cos(Math.toRadians(lat1))
+        return kotlin.math.sqrt(dLat * dLat + dLon * dLon)
     }
 
     /**

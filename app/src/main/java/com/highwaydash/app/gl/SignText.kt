@@ -64,7 +64,8 @@ object SignCopy {
             )
         }
         // 표지가 없으면 도착지까지 남은 거리를 보여 준다.
-        val remaining = track.length - s
+        // v0.9.0: 결승선은 트랙 끝 130m 앞이므로 남은 거리도 결승선 기준으로 적는다.
+        val remaining = track.finishS - s
         return SignPanelSpec(
             title = "▲ ${track.toName}",
             subtitle = "$road · ${distance(remaining)} 남음",

@@ -23,7 +23,7 @@ object SceneBuilder {
 
     // 색(선형 RGB 근사)
     private val ASPHALT = floatArrayOf(0.062f, 0.070f, 0.086f)
-    private val SHOULDER = floatArrayOf(0.115f, 0.120f, 0.132f)
+    private val SHOULDER = floatArrayOf(0.088f, 0.092f, 0.101f)
     private val CURB = floatArrayOf(0.32f, 0.33f, 0.35f)
     private val LINE_WHITE = floatArrayOf(0.92f, 0.93f, 0.88f)
     private val LINE_YELLOW = floatArrayOf(0.95f, 0.76f, 0.16f)
@@ -37,6 +37,7 @@ object SceneBuilder {
     private val MOUNTAIN = floatArrayOf(0.055f, 0.075f, 0.105f)
     private val WATER = floatArrayOf(0.035f, 0.075f, 0.115f)
     private val STEEL = floatArrayOf(0.62f, 0.66f, 0.72f)
+    private val STEEL_DARK = floatArrayOf(0.34f, 0.36f, 0.39f)
     private val SIGN_YELLOW = floatArrayOf(1.0f, 0.82f, 0.10f)
     private val LAMP_POLE = floatArrayOf(0.30f, 0.32f, 0.35f)
     private val LAMP_HOUSING = floatArrayOf(0.13f, 0.14f, 0.16f)
@@ -52,11 +53,26 @@ object SceneBuilder {
     private val ROCK = floatArrayOf(0.185f, 0.175f, 0.170f)
     private val ROCK_LIGHT = floatArrayOf(0.255f, 0.240f, 0.228f)
     private val SNOW = floatArrayOf(0.86f, 0.89f, 0.93f)
+    // v0.9.0: 지형 구체화·그림자용 색/상수
+    private val LAWN = floatArrayOf(0.115f, 0.235f, 0.115f)
+    private val LAWN_DARK = floatArrayOf(0.085f, 0.185f, 0.095f)
+    private val BUSH = floatArrayOf(0.07f, 0.155f, 0.085f)
+    private val PALM_LEAF = floatArrayOf(0.10f, 0.26f, 0.12f)
+    private val ROCK_MID = floatArrayOf(0.215f, 0.205f, 0.198f)
+    private val SHADOW_COLOR = floatArrayOf(0.015f, 0.020f, 0.030f)
+    private val SHADOW_Y = 0.135f
+    private const val SHADOW_LEN_PER_M = 0.78
+    private val SHADOW_DIR_X = 0.42f
+    private val SHADOW_DIR_Z = 0.91f
 
     class Scene(
         val road: GlMesh,
         val scenery: GlMesh,
         val glows: GlowMesh,
+        /** v0.9.0: 정적 방향성 그림자(가로수·건물·방음벽이 길게 드리우는 그림자). */
+        val shadows: GlMesh = GlMesh(FloatArray(0)),
+        /** v0.9.0: 상단 안내판 위치. 근접 통과 순간 글자판을 건너뛰는 데 쓴다. */
+        val gantryS: List<Double> = emptyList(),
         /** v0.7.0: 실제 지역명이 적힌 안내판(텍스처는 렌더러가 만든다). */
         val signage: List<SignPlacement> = emptyList(),
     ) {
@@ -65,20 +81,24 @@ object SceneBuilder {
             road.upload()
             scenery.upload()
             glows.upload()
+            if (shadows.vertexCount > 0) shadows.upload()
         }
 
         fun release() {
             road.release()
             scenery.release()
             glows.release()
+            shadows.release()
         }
     }
 
     fun build(track: Track, scenery: SceneryProfile): Scene {
         val road = MeshBuilder(220_000)
         val props = MeshBuilder(400_000)
+        val shadowB = MeshBuilder(24_000)
         val glows = GlowBuilder(20_000)
         val signs = ArrayList<SignPlacement>()
+        val gantries = ArrayList<Double>()
 
         buildRoad(track, road)
         buildMarkings(track, road)
@@ -86,9 +106,9 @@ object SceneBuilder {
         buildGuardrails(track, road)
         buildRailReflectors(track, road)
         buildLaneSigns(track, road)
-        buildGantries(track, road, signs)
+        buildGantries(track, road, signs, gantries)
         buildDistanceMarkers(track, road, signs)
-        buildScenery(track, scenery, props, glows)
+        buildScenery(track, scenery, props, glows, shadowB)
         buildTunnels(track, scenery, props)
         buildStartFinish(track, road)
 
@@ -96,7 +116,40 @@ object SceneBuilder {
             road = GlMesh(road.build()),
             scenery = GlMesh(props.build()),
             glows = GlowMesh(glows.build()),
+            shadows = GlMesh(shadowB.build()),
+            gantryS = gantries,
             signage = signs,
+        )
+    }
+
+    /**
+     * v0.9.0: 물체 하나가 노면에 드리우는 정적 그림자.
+     *
+     * 태양 방향([SHADOW_DIR_X]/[SHADOW_DIR_Z])으로 [height]m 높이만큼 늘어난 사다리꼴을
+     * 노면 바로 위에 깐다. FLAG_SHADOW 정점은 렌더러가 알파 혼합으로 그리므로
+     * 도로·가드레일 위에서도 자연스럽게 어두워진다.
+     */
+    private fun addGroundShadow(
+        sb: MeshBuilder,
+        x: Double, z: Double,
+        radius: Double,
+        height: Double,
+    ) {
+        if (height < 0.4) return
+        val len = height * SHADOW_LEN_PER_M
+        val ax = SHADOW_DIR_X.toDouble() * len
+        val az = SHADOW_DIR_Z.toDouble() * len
+        val px = -SHADOW_DIR_Z.toDouble()
+        val pz = SHADOW_DIR_X.toDouble()
+        val nearW = radius.coerceAtLeast(0.5)
+        val farW = nearW * 0.70
+        sb.quad(
+            floatArrayOf((x - px * nearW).toFloat(), SHADOW_Y, (z - pz * nearW).toFloat()),
+            floatArrayOf((x + px * nearW).toFloat(), SHADOW_Y, (z + pz * nearW).toFloat()),
+            floatArrayOf((x + ax + px * farW).toFloat(), SHADOW_Y, (z + az + pz * farW).toFloat()),
+            floatArrayOf((x + ax - px * farW).toFloat(), SHADOW_Y, (z + az - pz * farW).toFloat()),
+            0f, 1f, 0f,
+            SHADOW_COLOR[0], SHADOW_COLOR[1], SHADOW_COLOR[2], GlFormat.FLAG_SHADOW,
         )
     }
 
@@ -192,11 +245,12 @@ object SceneBuilder {
         var h = step * 374761393 + column * 668265263
         h = (h xor (h ushr 13)) * 1274126177
         val u = ((h xor (h ushr 16)) and 0x7fffffff) / 2147483647.0
-        val base = 0.94 + u * 0.12
+        // v0.9.0: 타일 명암 차이를 줄여 노면을 더 매끈하게(참고 화면의 고른 아스팔트).
+        val base = 0.975 + u * 0.055
         if (isShoulder) return base.toFloat()
         // 3~5 타일 길이로 이어지는 큰 얼룩(보수 흔적)
         val patch = (h ushr 7) and 0x1F
-        val dark = if (patch < 2) 0.86 else 1.0
+        val dark = if (patch < 2) 0.92 else 1.0
         return (base * dark).toFloat()
     }
 
@@ -293,15 +347,20 @@ object SceneBuilder {
         off2: Double,
         width: Double,
         color: FloatArray,
-        y: Float,
+        /** 노면 크라운 위로 띄우는 높이(m). 예전에는 이 값을 절대 y 로 써서
+         *  가운데가 솟은 노면(크라운 10cm)에 차선이 묻혀 보이지 않았다(v0.9.0). */
+        lift: Float,
     ) {
         val half1 = track.halfWidthAt(s1)
         val half2 = track.halfWidthAt(s2)
         if (kotlin.math.abs(off1) > half1 - 0.05 && kotlin.math.abs(off2) > half2 - 0.05) return
-        val p0 = world(track, s1, off1 - width, y)
-        val p1 = world(track, s1, off1 + width, y)
-        val p2 = world(track, s2, off2 + width, y)
-        val p3 = world(track, s2, off2 - width, y)
+        // 차선은 노면 크라운을 따라가야 도로 위에 선명하게 얹힌다.
+        val y1 = paintY(track, s1, off1, lift)
+        val y2 = paintY(track, s2, off2, lift)
+        val p0 = world(track, s1, off1 - width, y1)
+        val p1 = world(track, s1, off1 + width, y1)
+        val p2 = world(track, s2, off2 + width, y2)
+        val p3 = world(track, s2, off2 - width, y2)
         b.quad(p0, p3, p2, p1, 0f, 1f, 0f, color[0], color[1], color[2], GlFormat.FLAG_EMISSIVE)
     }
 
@@ -456,23 +515,36 @@ object SceneBuilder {
      * 기둥·가로보·녹색 안내판·흰 태두리로 원거리 스케일을 잡아 준다.
      * v0.7.0: 판 위에 실제 노선·다음 목적지·남은 거리 문구를 텍스처로 올린다([buildSignPanels]).
      */
-    private fun buildGantries(track: Track, b: MeshBuilder, signs: MutableList<SignPlacement>) {
+    private fun buildGantries(
+        track: Track,
+        b: MeshBuilder,
+        signs: MutableList<SignPlacement>,
+        gantries: MutableList<Double> = ArrayList(),
+    ) {
         var s = 700.0
         while (s < track.length - 100.0) {
             val half = track.halfWidthAt(s) + 1.6
             val l = world(track, s, -half, 0f)
             val r = world(track, s, half, 0f)
-            b.box(l[0], 3.4f, l[2], 0.32f, 6.8f, 0.32f, STEEL[0], STEEL[1], STEEL[2])
-            b.box(r[0], 3.4f, r[2], 0.32f, 6.8f, 0.32f, STEEL[0], STEEL[1], STEEL[2])
+            // v0.9.0: 안내판을 10m 높이로 올렸다. 예전(V=6.8m, 판 아래끝 4.1m)에는 판이 카메라
+            //         높이(4.3~4.9m)와 겹쳐 하단을 지나가는 순간 화면이 판으로 덮였고,
+            //         판 아래끝을 7.6m 로 두어 시야를 가리지 않게 한다.
+            b.box(l[0], 5.2f, l[2], 0.36f, 10.4f, 0.36f, STEEL[0], STEEL[1], STEEL[2])
+            b.box(r[0], 5.2f, r[2], 0.36f, 10.4f, 0.36f, STEEL[0], STEEL[1], STEEL[2])
+            // 기둥 밑동(콘크리트)
+            b.box(l[0], 0.45f, l[2], 0.62f, 0.9f, 0.62f, CONCRETE[0], CONCRETE[1], CONCRETE[2])
+            b.box(r[0], 0.45f, r[2], 0.62f, 0.9f, 0.62f, CONCRETE[0], CONCRETE[1], CONCRETE[2])
             val rt = right(track, s)
-            val mid = world(track, s, 0.0, 6.6f)
+            val mid = world(track, s, 0.0, 10.0f)
             val span = (half * 2).toFloat()
-            b.box(mid[0], 6.55f, mid[2], rt[0] * span, 0.42f, rt[2] * span, STEEL[0], STEEL[1], STEEL[2])
+            b.box(mid[0], 9.95f, mid[2], rt[0] * span, 0.42f, rt[2] * span, STEEL[0], STEEL[1], STEEL[2])
+            // 트러스(가로보 아래 얇은 받침대) — 판이 공중에 뜨지 않게 한다.
+            b.box(mid[0], 9.55f, mid[2], rt[0] * span * 0.98f, 0.14f, rt[2] * span * 0.98f, STEEL[0] * 0.9f, STEEL[1] * 0.9f, STEEL[2] * 0.9f)
             // 녹색 안내판(진행 방향 쪽면) + 흰 태두리
             val f = forward(track, s)
             val bw = (half * 0.55).toFloat()
-            val bh = 1.35f
-            val cy = 5.45f
+            val bh = 1.28f
+            val cy = 8.85f
             val bc = world(track, s, 0.0, cy)
             fun board(dw: Float, dh: Float, yc: Float, zOff: Float, col: FloatArray, flag: Float) {
                 val ox = f[0] * zOff
@@ -494,6 +566,7 @@ object SceneBuilder {
             if (spec != null) {
                 addSignPanel(spec, bc, rt, f, bw * 0.97f, bh * 0.90f, 0.16f, signs)
             }
+            gantries.add(s)
             s += 1400.0
         }
     }
@@ -607,8 +680,8 @@ object SceneBuilder {
     }
 
     private fun buildStartFinish(track: Track, b: MeshBuilder) {
-        // 출발/결승 체커 라인
-        for (lineS in listOf(0.0, track.length - 1.2)) {
+        // 출발/결승 체커 라인 (v0.9.0: 결승선은 트랙 끝에서 130m 앞 — 통과 후 빠져나갈 길을 남긴다)
+        for (lineS in listOf(0.0, track.finishS)) {
             val half = track.halfWidthAt(lineS)
             val cells = 14
             val w = (half * 2) / cells
@@ -627,24 +700,27 @@ object SceneBuilder {
         scenery: SceneryProfile,
         b: MeshBuilder,
         glows: GlowBuilder,
+        sb: MeshBuilder,
     ) {
         val len = track.length
         // 구간별 지형에 따라 오브젝트를 배치한다.
         for (zone in scenery.zones) {
             when (zone.kind) {
                 SceneryKind.CITY_CORE, SceneryKind.CITY_EDGE, SceneryKind.INDUSTRIAL ->
-                    buildCity(track, zone.fromS, zone.toS, zone.seed, zone.kind, b, glows)
-                SceneryKind.FOREST -> buildForest(track, zone.fromS, zone.toS, zone.seed, b)
+                    buildCity(track, zone.fromS, zone.toS, zone.seed, zone.kind, b, glows, sb)
+                SceneryKind.FOREST -> buildForest(track, zone.fromS, zone.toS, zone.seed, b, sb)
                 SceneryKind.MOUNTAIN -> {
-                    buildForest(track, zone.fromS, zone.toS, zone.seed, b)
+                    buildForest(track, zone.fromS, zone.toS, zone.seed, b, sb)
                     buildCliffs(track, zone.fromS, zone.toS, zone.seed, b)
                     buildRidge(track, zone.fromS, zone.toS, zone.seed, 420.0, b)
+                    // v0.9.0: 먼 산맥 한 겹 더 — 능선이 겹쳐 보여야 산이 깊어 보인다.
+                    buildRidge(track, zone.fromS, zone.toS, zone.seed + 77, 760.0, b)
                 }
-                SceneryKind.PLAIN -> buildPlain(track, zone.fromS, zone.toS, zone.seed, b)
+                SceneryKind.PLAIN -> buildPlain(track, zone.fromS, zone.toS, zone.seed, b, sb)
                 SceneryKind.RIVER ->
                     buildWater(track, zone.fromS, zone.toS, zone.waterSide, b)
                 SceneryKind.COAST ->
-                    buildCoast(track, zone.fromS, zone.toS, zone.waterSide, zone.seed, b)
+                    buildCoast(track, zone.fromS, zone.toS, zone.waterSide, zone.seed, b, sb)
                 SceneryKind.BRIDGE -> {
                     buildWater(track, zone.fromS, zone.toS, 2, b)
                     buildBridge(track, zone.fromS, zone.toS, zone.seed, b, glows)
@@ -657,18 +733,102 @@ object SceneBuilder {
             val half = track.halfWidthAt(s)
             val base = world(track, s, half + 2.4, 0f)
             buildStreetLamp(b, track, s, base[0], base[2], half, glows)
+            // v0.9.0: 가로등 그림자가 도로 위로 길게 누운다(참고 화면의 방향성 그림자)
+            addGroundShadow(sb, base[0].toDouble(), base[2].toDouble(), 0.45, 7.6)
             s += 60.0
         }
-        // 방음벽
+        // v0.9.0: 가로수 — 도로 양쪽에 일정 간격으로 키 큰 나무를 세워 프레임을 만든다.
+        buildStreetTrees(track, scenery, b, sb)
+        // 방음벽 — 도로 접선(yaw)을 따라 이어지는 연속 메시
         for (span in scenery.barriers) {
-            var bs = span.fromS
-            while (bs < span.toS) {
-                val half = track.halfWidthAt(bs) + 1.7
+            buildSoundBarrier(track, span.fromS, span.toS, b, sb)
+        }
+    }
+
+    /**
+     * v0.9.0: 가로수.
+     *
+     * 도로 양쪽 5~9m 지점에 46m 간격으로 활엽수를 심고, 도심에서는 가로수(작은 나무),
+     * 해안은 야자수로 바꿔 구간 성격이 수목만 보아도 드러나게 한다.
+     */
+    private fun buildStreetTrees(track: Track, scenery: SceneryProfile, b: MeshBuilder, sb: MeshBuilder) {
+        var s = 34.0
+        var i = 0
+        while (s < track.length - 20.0) {
+            val kind = scenery.zoneAt(s).kind
+            val coast = kind == SceneryKind.COAST
+            val city = kind == SceneryKind.CITY_CORE || kind == SceneryKind.CITY_EDGE ||
+                kind == SceneryKind.INDUSTRIAL
+            if (coast || kind != SceneryKind.BRIDGE) {
                 for (side in intArrayOf(-1, 1)) {
-                    val p = world(track, bs, side * half, 2.0f)
-                    b.box(p[0], 2.0f, p[2], 0.14f, 4.0f, 7.6f, 0.16f, 0.19f, 0.23f)
+                    val r = SceneryHash.unit(0x5A3 + i * 13, side + 5)
+                    if (r < 0.22) continue
+                    val half = track.halfWidthAt(s)
+                    val lat = side * (half + 5.2 + r * 3.6)
+                    val p = world(track, s, lat, 0f)
+                    val h = (if (city) 4.6 else 6.4) + r * 2.6
+                    if (coast) {
+                        buildPalm(b, p[0], p[2], h.toFloat() * 1.15f, (1.1 + r * 0.5).toFloat())
+                    } else {
+                        buildBroadleaf(b, p[0], p[2], h.toFloat(), (1.3 + r * 1.1).toFloat(), if (i % 2 == 0) TREE else TREE_DARK)
+                    }
+                    addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), 1.6, h)
                 }
-                bs += 8.0
+            }
+            s += 46.0
+            i++
+        }
+    }
+
+    /**
+     * v0.9.0: 방음벽.
+     *
+     * 예전에는 월드 Z축에 고정된 박스(길이 15.2m)를 8m 간격으로 놓아, 커브나 동서 방향 도로에서
+     * 벽의 길이 방향이 도로와 어긋나 도로를 가로질렀다(야간 화면를 덮은 검은 판의 원인).
+     * 지금은 4m 마디마다 도로 접선을 따라 이어지는 다각형 띠로 만든다.
+     */
+    private fun buildSoundBarrier(track: Track, from: Double, to: Double, b: MeshBuilder, sb: MeshBuilder) {
+        val step = 4.0
+        val height = 4.2f
+        val off = 2.1
+        val wall = floatArrayOf(0.155f, 0.180f, 0.220f)
+        val cap = floatArrayOf(0.36f, 0.38f, 0.42f)
+        for (side in intArrayOf(-1, 1)) {
+            var s = from
+            while (s < to) {
+                val s2 = (s + step).coerceAtMost(to)
+                val lat1 = side * (track.halfWidthAt(s) + off)
+                val lat2 = side * (track.halfWidthAt(s2) + off)
+                val a0 = world(track, s, lat1, 0.0f)
+                val a1 = world(track, s2, lat2, 0.0f)
+                val t0 = world(track, s, lat1, height)
+                val t1 = world(track, s2, lat2, height)
+                val n = right(track, s)
+                val nx = -n[0] * side
+                val nz = -n[2] * side
+                // 도로 쪽 면
+                b.quad(a0, a1, t1, t0, nx, 0f, nz, wall[0], wall[1], wall[2], GlFormat.FLAG_MATTE)
+                // 판 두께(0.16m) — 위 모서리와 바깥 면을 덮어 얇은 종이처럼 보이지 않게 한다.
+                val ox = nx * 0.16f
+                val oz = nz * 0.16f
+                val b0 = floatArrayOf(a0[0] + ox, a0[1], a0[2] + oz)
+                val b1 = floatArrayOf(a1[0] + ox, a1[1], a1[2] + oz)
+                val bt0 = floatArrayOf(t0[0] + ox, t0[1], t0[2] + oz)
+                val bt1 = floatArrayOf(t1[0] + ox, t1[1], t1[2] + oz)
+                b.quad(b1, b0, bt0, bt1, -nx, 0f, -nz, wall[0] * 0.9f, wall[1] * 0.9f, wall[2] * 0.9f, GlFormat.FLAG_MATTE)
+                b.quad(t0, t1, bt1, bt0, 0f, 1f, 0f, cap[0], cap[1], cap[2], GlFormat.FLAG_MATTE)
+                // 콘크리트 하단(0.7m) + 반사 띠
+                b.quad(a0, a1, floatArrayOf(t0[0], 0.7f, t0[2]), floatArrayOf(a0[0], 0.7f, a0[2]), nx, 0f, nz, CONCRETE[0], CONCRETE[1], CONCRETE[2], GlFormat.FLAG_MATTE)
+                s = s2
+            }
+            // 기둥(4m 간격) + 그림자
+            var ps = from
+            while (ps < to) {
+                val lat = side * (track.halfWidthAt(ps) + off)
+                val p = world(track, ps, lat, 0f)
+                b.box(p[0], 2.25f, p[2], 0.20f, 4.5f, 0.22f, cap[0] * 0.8f, cap[1] * 0.8f, cap[2] * 0.8f)
+                addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), 0.5, 4.4)
+                ps += step
             }
         }
     }
@@ -681,6 +841,7 @@ object SceneBuilder {
         kind: SceneryKind,
         b: MeshBuilder,
         glows: GlowBuilder,
+        sb: MeshBuilder,
     ) {
         var s = from + 15.0
         var idx = 0
@@ -701,6 +862,45 @@ object SceneBuilder {
                 val w = 12.0 + r2 * 22.0
                 val d = 12.0 + r * 18.0
                 b.box(p[0], (height / 2).toFloat(), p[2], w.toFloat(), height.toFloat(), d.toFloat(), BUILDING[0], BUILDING[1], BUILDING[2], GlFormat.FLAG_BUILDING)
+                // v0.9.0: 건물 디테일 — 하단 상가층·옥상 태두리·층단(고층)·모서리 기둥
+                val fw = w.toFloat()
+                val fd = d.toFloat()
+                val fh = height.toFloat()
+                // 하단 상가/로비(어두운 유리 띠이자 몰딩)
+                b.box(p[0], 3.0f, p[2], fw * 1.04f, 6.0f, fd * 1.04f, BUILDING_FAR[0] * 1.3f, BUILDING_FAR[1] * 1.3f, BUILDING_FAR[2] * 1.3f, GlFormat.FLAG_BUILDING)
+                // 옥상 태두리(파라펫)
+                b.box(p[0], fh - 0.4f, p[2], fw * 1.02f, 0.8f, fd * 1.02f, BUILDING[0] * 1.35f, BUILDING[1] * 1.35f, BUILDING[2] * 1.35f, GlFormat.FLAG_MATTE)
+                // 모서리 기둥(건물 외곽을 세로로 잡아 입체감)
+                for (sx in intArrayOf(-1, 1)) {
+                    for (sz in intArrayOf(-1, 1)) {
+                        b.box(
+                            p[0] + sx * fw * 0.49f, fh * 0.5f, p[2] + sz * fd * 0.49f,
+                            fw * 0.06f, fh, fd * 0.06f,
+                            BUILDING[0] * 1.5f, BUILDING[1] * 1.5f, BUILDING[2] * 1.5f, GlFormat.FLAG_MATTE,
+                        )
+                    }
+                }
+                // 고층은 층단(setback)을 두어 스카이라인이 계단처럼 보이게 한다.
+                if (height > 46.0) {
+                    val tierH = fh * 0.28f
+                    b.box(p[0], fh + tierH * 0.5f, p[2], fw * 0.62f, tierH, fd * 0.62f, BUILDING[0] * 1.1f, BUILDING[1] * 1.1f, BUILDING[2] * 1.1f, GlFormat.FLAG_BUILDING)
+                    b.box(p[0], fh + tierH + 0.5f, p[2], fw * 0.64f, 0.5f, fd * 0.64f, BUILDING[0] * 1.4f, BUILDING[1] * 1.4f, BUILDING[2] * 1.4f, GlFormat.FLAG_MATTE)
+                }
+                // 옥상 설비(에어컨·물탱크·안테나) — 평평한 지붕이 비어 보이지 않게
+                val rr = SceneryHash.unit(seed + idx * 5 + 3, side + 31)
+                b.box(p[0] + (rr - 0.5).toFloat() * fw * 0.5f, fh + 0.9f, p[2] + 0.6f, fw * 0.16f, 1.8f, fd * 0.16f, STEEL_DARK[0], STEEL_DARK[1], STEEL_DARK[2])
+                if (rr > 0.45) {
+                    cylinder(b, p[0] - fw * 0.22f, fh, p[2] - fd * 0.20f, fw * 0.09f, fh + 2.6f, fw * 0.09f, 8, STEEL)
+                } else {
+                    b.box(p[0] - fw * 0.24f, fh + 1.2f, p[2] - fd * 0.22f, fw * 0.22f, 2.4f, fd * 0.22f, CONCRETE[0] * 0.8f, CONCRETE[1] * 0.8f, CONCRETE[2] * 0.8f)
+                }
+                if (rr > 0.78) {
+                    cylinder(b, p[0] + fw * 0.18f, fh, p[2] + fd * 0.18f, 0.09f, fh + 7.0f, 0.05f, 6, LAMP_POLE)
+                }
+                // 건물 그림자(도로 가까운 것만 노면에 길게 드리운다)
+                if (dist < 120.0) {
+                    addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), (w * 0.42).coerceAtLeast(3.0), height * 0.55)
+                }
                 // 옥상 항공등
                 if (height > 55.0) {
                     b.box(p[0], height.toFloat() + 1.2f, p[2], 0.5f, 1.2f, 0.5f, 1.0f, 0.15f, 0.12f, GlFormat.FLAG_EMISSIVE)
@@ -770,7 +970,7 @@ object SceneBuilder {
         }
     }
 
-    private fun buildForest(track: Track, from: Double, to: Double, seed: Int, b: MeshBuilder) {
+    private fun buildForest(track: Track, from: Double, to: Double, seed: Int, b: MeshBuilder, sb: MeshBuilder) {
         var s = from
         var i = 0
         while (s < to) {
@@ -786,6 +986,28 @@ object SceneBuilder {
                     buildBroadleaf(b, p[0], p[2], h * 0.92f, (1.6 + r * 1.9).toFloat(), color)
                 } else {
                     buildTree(b, p[0], p[2], h, (1.4 + r * 1.5).toFloat(), color)
+                }
+                if (lat < 60.0) addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), 1.8, h.toDouble())
+
+                // v0.9.0: 숲을 두 겹으로 — 안쪽에는 키 큰 침엽수를 한 그루 더 세워
+                //          뒤로 갈수록 빽빽해지는 숲의 깊이를 만든다.
+                val r2 = SceneryHash.unit(seed + i * 9 + 1, side + 41)
+                if (r2 > 0.32) {
+                    val lat2 = side * (track.halfWidthAt(s) + 26.0 + r2 * 72.0)
+                    val q = world(track, s + 7.0, lat2, 0f)
+                    val h2 = (8.0 + r2 * 9.0).toFloat()
+                    buildTree(b, q[0], q[2], h2, (1.6 + r2 * 1.7).toFloat(), if (r2 > 0.6) TREE else TREE_DARK)
+                }
+                // 길가 덤불·바위(숲 가장자리 디테일)
+                val r3 = SceneryHash.unit(seed + i * 3 + 7, side + 13)
+                if (r3 > 0.55) {
+                    val lat3 = side * (track.halfWidthAt(s) + 3.4 + r3 * 2.2)
+                    val q = world(track, s + 4.0, lat3, 0f)
+                    buildBush(b, q[0], q[2], (0.8 + r3 * 0.7).toFloat())
+                } else if (r3 < 0.14) {
+                    val lat3 = side * (track.halfWidthAt(s) + 4.0 + r3 * 8.0)
+                    val q = world(track, s + 2.0, lat3, 0f)
+                    buildRock(b, q[0], q[2], (0.9 + r3 * 3.0).toFloat())
                 }
             }
             s += 22.0
@@ -844,6 +1066,7 @@ object SceneBuilder {
         waterSide: Int,
         seed: Int,
         b: MeshBuilder,
+        sb: MeshBuilder,
     ) {
         buildWater(track, from, to, waterSide, b)
         if (waterSide == 0) return
@@ -869,8 +1092,93 @@ object SceneBuilder {
                     val f4 = world(track, s2, side * (h2 + 9.6), 0.05f)
                     b.quad(f1, f4, f3, f2, 0f, 1f, 0f, FOAM[0], FOAM[1], FOAM[2], GlFormat.FLAG_EMISSIVE)
                 }
+                // v0.9.0: 해안 바위(물가에 흘어진 큰 돌) — 참고 화면의 바위 비탈과 같은 질감
+                for (k in 0 until 2) {
+                    val rr = SceneryHash.unit(seed + s.toInt() * 3 + k, side + 51)
+                    if (rr < 0.55) continue
+                    val rlat = side * (h1 + 1.2 + rr * 7.0)
+                    val rq = world(track, s + 8.0 + k * 14.0, rlat, 0.02f)
+                    buildRock(b, rq[0], rq[2], (0.8 + rr * 2.2).toFloat())
+                }
                 s = s2
             }
+        }
+        // v0.9.0: 해안 야자수 — 물가 쪽에 드문드문 세워 이국적인 해안을 만든다.
+        var ps = from + 40.0
+        var pi = 0
+        while (ps < to) {
+            for (side in sides) {
+                val r = SceneryHash.unit(seed + 900 + pi * 7, side + 3)
+                if (r < 0.42) continue
+                val p = world(track, ps, side * (track.halfWidthAt(ps) + 4.0 + r * 4.5), 0.02f)
+                buildPalm(b, p[0], p[2], (5.2 + r * 2.6).toFloat(), (1.0 + r * 0.5).toFloat())
+                addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), 1.4, 6.0)
+            }
+            ps += 64.0
+            pi++
+        }
+    }
+
+    /** v0.9.0: 야자수 — 기운 줄기 + 줄기 끝에서 퍼지는 7장의 잎. */
+    private fun buildPalm(b: MeshBuilder, x: Float, z: Float, height: Float, spread: Float) {
+        val lean = spread * 0.55f
+        var prev = floatArrayOf(x, 0f, z)
+        val segs = 4
+        for (k in 1..segs) {
+            val t = k.toFloat() / segs
+            val cur = floatArrayOf(
+                x + lean * t * t,
+                height * t,
+                z + lean * 0.35f * t * t,
+            )
+            tubeSegment(b, prev, cur, 0.16f - 0.02f * k, 0.16f - 0.02f * (k + 1), 6, TRUNK)
+            prev = cur
+        }
+        val top = prev
+        val leaves = 7
+        for (k in 0 until leaves) {
+            val a = 2.0 * Math.PI * k / leaves
+            val tipX = top[0] + (cos(a) * spread * 2.1).toFloat()
+            val tipZ = top[2] + (sin(a) * spread * 2.1).toFloat()
+            val midX = top[0] + (cos(a) * spread * 1.1).toFloat()
+            val midZ = top[2] + (sin(a) * spread * 1.1).toFloat()
+            val midY = top[1] + 0.35f
+            val tipY = top[1] - 0.55f
+            b.triangle(top[0], top[1], top[2], midX, midY, midZ, tipX, tipY, tipZ, 0f, 1f, 0f, PALM_LEAF[0], PALM_LEAF[1], PALM_LEAF[2], GlFormat.FLAG_MATTE)
+            b.triangle(top[0], top[1], top[2], tipX, tipY, tipZ, midX, midY - 0.22f, midZ, 0f, 1f, 0f, PALM_LEAF[0] * 0.85f, PALM_LEAF[1] * 0.9f, PALM_LEAF[2] * 0.85f, GlFormat.FLAG_MATTE)
+        }
+        // 줄기 끝 코코넛 다발
+        for (k in 0 until 3) {
+            val a = 2.0 * Math.PI * k / 3.0 + 0.6
+            b.box(
+                top[0] + (cos(a) * 0.35).toFloat(), top[1] - 0.35f, top[2] + (sin(a) * 0.35).toFloat(),
+                0.28f, 0.28f, 0.28f, TRUNK[0] * 0.8f, TRUNK[1] * 0.8f, TRUNK[2] * 0.8f,
+            )
+        }
+    }
+
+    /** v0.9.0: 길가 덤불 — 작은 잎 덩이 세 개를 모아 만든 풀섬. */
+    private fun buildBush(b: MeshBuilder, x: Float, z: Float, size: Float) {
+        diamond(b, x, size * 0.55f, z, size, size * 0.55f, BUSH)
+        diamond(b, x + size * 0.5f, size * 0.40f, z + size * 0.3f, size * 0.7f, size * 0.40f, floatArrayOf(BUSH[0] * 1.15f, BUSH[1] * 1.12f, BUSH[2] * 1.15f))
+        diamond(b, x - size * 0.45f, size * 0.35f, z - size * 0.25f, size * 0.6f, size * 0.34f, floatArrayOf(BUSH[0] * 0.9f, BUSH[1] * 0.92f, BUSH[2] * 0.9f))
+    }
+
+    /** v0.9.0: 바위·자갈 — 여러 면이 보이는 다면체(로폴리). */
+    private fun buildRock(b: MeshBuilder, x: Float, z: Float, size: Float) {
+        val col = if (size > 1.8f) ROCK_MID else ROCK
+        val topY = size * 0.72f
+        val ring = 5
+        for (k in 0 until ring) {
+            val a0 = 2.0 * Math.PI * k / ring
+            val a1 = 2.0 * Math.PI * (k + 1) / ring
+            val x0 = x + (cos(a0) * size).toFloat()
+            val z0 = z + (sin(a0) * size).toFloat()
+            val x1 = x + (cos(a1) * size).toFloat()
+            val z1 = z + (sin(a1) * size).toFloat()
+            val nx = (cos((a0 + a1) / 2.0) * 0.8).toFloat()
+            val nz = (sin((a0 + a1) / 2.0) * 0.8).toFloat()
+            b.triangle(x0, 0f, z0, x1, 0f, z1, x, topY, z, nx, 0.75f, nz, col[0], col[1], col[2], GlFormat.FLAG_MATTE)
         }
     }
 
@@ -904,11 +1212,24 @@ object SceneBuilder {
         }
     }
 
-    private fun buildPlain(track: Track, from: Double, to: Double, seed: Int, b: MeshBuilder) {
-        // 평야: 낮은 풀밭 경계와 드문 나무
+    private fun buildPlain(track: Track, from: Double, to: Double, seed: Int, b: MeshBuilder, sb: MeshBuilder) {
+        // 평야: 낮은 풀밭 경계와 드문 나무 + 이랑진 밭
         var s = from
         var i = 0
         while (s < to) {
+            // v0.9.0: 밭 이랑 — 60m 마디마다 색이 다른 농지 띠를 깔아 평야가 비지 않게 한다.
+            val s2 = (s + 60.0).coerceAtMost(to)
+            for (side in intArrayOf(-1, 1)) {
+                val band = SceneryHash.unit(seed + i * 11, side + 61)
+                val col = if (band > 0.5) LAWN else LAWN_DARK
+                val h1 = track.halfWidthAt(s) + 12.0
+                val h2 = track.halfWidthAt(s2) + 12.0
+                val p0 = world(track, s, side * h1, 0.02f)
+                val p1 = world(track, s, side * (h1 + 150.0), 0.02f)
+                val p2 = world(track, s2, side * (h2 + 150.0), 0.02f)
+                val p3 = world(track, s2, side * h2, 0.02f)
+                b.quad(p0, p3, p2, p1, 0f, 1f, 0f, col[0], col[1], col[2], GlFormat.FLAG_MATTE)
+            }
             if (i % 3 == 0) {
                 for (side in intArrayOf(-1, 1)) {
                     val r = SceneryHash.unit(seed + i * 3, side + 11)
@@ -917,13 +1238,25 @@ object SceneBuilder {
                     if (r > 0.55) {
                         val h = (4.5 + r * 4.5).toFloat()
                         buildTree(b, p[0], p[2], h, 1.9f, TREE)
+                        if (lat < 60.0) addGroundShadow(sb, p[0].toDouble(), p[2].toDouble(), 1.6, h.toDouble())
                     } else {
-                        b.box(p[0], 0.35f, p[2], 6.0f, 0.7f, 6.0f, 0.20f, 0.19f, 0.12f)
+                        // 건초 더미(바랜 노란 원통)
+                        cylinder(b, p[0], 0f, p[2], 1.1f, 1.5f, 1.1f, 8, floatArrayOf(0.52f, 0.44f, 0.18f))
                     }
                 }
             }
-            s += 30.0
+            s = s2
             i++
+        }
+        // v0.9.0: 길가 목책 — 평야 구간의 도로 경계를 만든다.
+        var fs = from + 20.0
+        while (fs < to) {
+            for (side in intArrayOf(-1, 1)) {
+                val half = track.halfWidthAt(fs) + 9.0
+                val p = world(track, fs, side * half, 0.5f)
+                b.box(p[0], 0.5f, p[2], 0.10f, 1.0f, 0.10f, TRUNK[0] * 1.4f, TRUNK[1] * 1.4f, TRUNK[2] * 1.4f)
+            }
+            fs += 8.0
         }
     }
 
@@ -941,6 +1274,18 @@ object SceneBuilder {
                 val p2 = world(track, s2, side * (h2 + 520.0), -2.6f)
                 val p3 = world(track, s2, side * h2, -2.6f)
                 b.quad(p0, p3, p2, p1, 0f, 1f, 0f, WATER[0], WATER[1], WATER[2], GlFormat.FLAG_WATER)
+                // v0.9.0: 먼 물은 더 어둡게(수심) — 한 색으로 퍼진 면이 평면으로 보이지 않게 한다.
+                val d0 = world(track, s, side * (h1 + 60.0), -2.55f)
+                val d1 = world(track, s, side * (h1 + 520.0), -2.55f)
+                val d2 = world(track, s2, side * (h2 + 520.0), -2.55f)
+                val d3 = world(track, s2, side * (h2 + 60.0), -2.55f)
+                b.quad(d0, d3, d2, d1, 0f, 1f, 0f, WATER[0] * 0.72f, WATER[1] * 0.78f, WATER[2] * 0.82f, GlFormat.FLAG_WATER)
+                // 얕은 물(물가) 띠 — 밝은 청록
+                val e0 = world(track, s, side * h1, -2.58f)
+                val e1 = world(track, s, side * (h1 + 14.0), -2.58f)
+                val e2 = world(track, s2, side * (h2 + 14.0), -2.58f)
+                val e3 = world(track, s2, side * h2, -2.58f)
+                b.quad(e0, e3, e2, e1, 0f, 1f, 0f, WATER[0] * 1.8f, WATER[1] * 1.6f, WATER[2] * 1.35f, GlFormat.FLAG_WATER)
                 s = s2
             }
         }
@@ -983,17 +1328,20 @@ object SceneBuilder {
     }
 
     private fun buildRidge(track: Track, from: Double, to: Double, seed: Int, distance: Double, b: MeshBuilder) {
+        // 먼 산맥일수록 흐리게(안개에 잠긴 느낌) — 거리에 따른 색 계수
+        val tint = (1.05 - (distance - 400.0) / 900.0).coerceIn(0.62, 1.1)
         var s = from
         var i = 0
         var prev: FloatArray? = null
         var prevPeak = 0f
         while (s <= to) {
-            val peak = (110.0 + SceneryHash.unit(seed + i, 13) * 190.0).toFloat()
+            val peak = (110.0 + SceneryHash.unit(seed + i, 13) * 190.0).toFloat() *
+                (if (distance > 600.0) 1.25f else 1f)
             val p = world(track, s, distance, 0f)
             if (prev != null) {
                 // 두 봉우리를 잇는 삼각형 지형
-                b.triangle(prev[0], 0f, prev[2], p[0], 0f, p[2], p[0], peak, p[2], 0f, 0.4f, -0.6f, MOUNTAIN[0], MOUNTAIN[1], MOUNTAIN[2], GlFormat.FLAG_MATTE)
-                b.triangle(prev[0], 0f, prev[2], p[0], peak, p[2], prev[0], prevPeak, prev[2], 0f, 0.4f, -0.6f, MOUNTAIN[0] * 1.2f, MOUNTAIN[1] * 1.2f, MOUNTAIN[2] * 1.2f, GlFormat.FLAG_MATTE)
+                b.triangle(prev[0], 0f, prev[2], p[0], 0f, p[2], p[0], peak, p[2], 0f, 0.4f, -0.6f, MOUNTAIN[0] * tint.toFloat(), MOUNTAIN[1] * tint.toFloat(), MOUNTAIN[2] * tint.toFloat(), GlFormat.FLAG_MATTE)
+                b.triangle(prev[0], 0f, prev[2], p[0], peak, p[2], prev[0], prevPeak, prev[2], 0f, 0.4f, -0.6f, MOUNTAIN[0] * 1.2f * tint.toFloat(), MOUNTAIN[1] * 1.2f * tint.toFloat(), MOUNTAIN[2] * 1.2f * tint.toFloat(), GlFormat.FLAG_MATTE)
                 // v0.7.0: 높은 봉우리에는 눈을 얹어 원경의 스케일을 살린다.
                 if (peak > 235f) {
                     b.triangle(
@@ -1013,6 +1361,17 @@ object SceneBuilder {
 
     private fun buildTunnels(track: Track, scenery: SceneryProfile, b: MeshBuilder) {
         for (tunnel in scenery.tunnels) {
+            // v0.9.0: 입구·출구 포털 — 터널이 지면에 뚫린 구멍이 아니라 구조물로 보이게 한다.
+            for ((portalS, dir) in listOf(tunnel.fromS to 1.0, tunnel.toS to -1.0)) {
+                val half = track.halfWidthAt(portalS) + 2.4
+                val c = world(track, portalS, 0.0, 4.6f)
+                val r = right(track, portalS)
+                b.box(c[0], 8.2f, c[2], r[0] * (half * 2.3).toFloat(), 1.6f, r[2] * (half * 2.3).toFloat(), CONCRETE[0], CONCRETE[1], CONCRETE[2])
+                for (side in intArrayOf(-1, 1)) {
+                    val p = world(track, portalS + dir * 1.2, side * half, 4.0f)
+                    b.box(p[0], 4.0f, p[2], 1.6f, 8.0f, 2.2f, CONCRETE[0] * 0.85f, CONCRETE[1] * 0.85f, CONCRETE[2] * 0.85f)
+                }
+            }
             var s = tunnel.fromS
             while (s < tunnel.toS) {
                 val half = track.halfWidthAt(s) + 1.4

@@ -58,7 +58,7 @@ class ResultTest {
         assertTrue("완주", r.finished)
         assertTrue("기록 시간", r.timeSeconds > 0.0)
         assertTrue("평균 속도", r.avgSpeedKmh in 1.0..400.0)
-        assertTrue("거리", r.distanceMeters >= 3000.0 - 1.0)
+        assertTrue("거리", r.distanceMeters >= sim.track.finishS - 1.0)
         assertTrue("점수 0 이상", r.score >= 0)
         assertTrue("등급 존재", r.grade in listOf("S", "A", "B", "C"))
         assertEquals(123L, r.recordedAt)

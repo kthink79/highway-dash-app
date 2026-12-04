@@ -160,6 +160,9 @@ class RaceSim(
         const val STEER_BASE = 6.8
         const val DENSITY_BASE = 14
 
+        /** v0.9.0: 결승선 통과 후 빠져나가는 주행 시간(초). 이 시간 동안 결과 화면을 미룬다. */
+        const val FINISH_ROLLOUT_S = 1.8
+
         // ---- v0.4.0 보조 주행(반자율·FSD) 상수
         /** 반자율이 충돌 위험 시 쓰는 비상 제동 감속도(m/s²). 아케이드 값이라 일반 제동보다 세다. */
         const val ADAS_BRAKE = 26.0
@@ -314,6 +317,19 @@ class RaceSim(
 
     var status: RaceStatus = RaceStatus.RUNNING
         private set
+
+    /** v0.9.0: 결승선을 지난 뒤 빠져나가는 주행 시간(초). */
+    var finishRollout = 0.0
+        private set
+
+    /** v0.9.0: 결승선을 통과한 순간의 기록(초). 빠져나가는 주행 시간은 기록에 넣지 않는다. */
+    var finishTime = Double.NaN
+        private set
+
+    /** v0.9.0: 결승선 통과 뒤 빠져나가는 주행이 끝나 결과 화면으로 넘어가도 되는 상태. */
+    val finishSettled: Boolean
+        get() = status == RaceStatus.FINISHED && finishRollout >= FINISH_ROLLOUT_S
+
     var s = 0.0
         private set
     var lateral = 0.0
@@ -413,8 +429,8 @@ class RaceSim(
         }
     }
 
-    val progress: Double get() = (s / track.length).coerceIn(0.0, 1.0)
-    val remaining: Double get() = (track.length - s).coerceAtLeast(0.0)
+    val progress: Double get() = (s / track.finishS.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
+    val remaining: Double get() = (track.finishS - s).coerceAtLeast(0.0)
     val speedKmh: Double get() = speed * 3.6
 
     /** 현재 위치의 실제 차선 수(테이퍼 구간에서는 소수). */
@@ -426,7 +442,7 @@ class RaceSim(
     fun playableHalfWidthAt(atS: Double): Double =
         track.halfWidthAt(atS) - car.widthM / 2.0 - 0.25
 
-    val totalTime: Double get() = elapsed + penaltySeconds
+    val totalTime: Double get() = (if (finishTime.isNaN()) elapsed else finishTime) + penaltySeconds
 
     fun lateralOfLane(laneF: Double, atS: Double = s): Double =
         track.laneCenterAt(laneF, atS)
@@ -440,6 +456,12 @@ class RaceSim(
     fun step(dt: Double, input: Input = Input()) {
         if (dt <= 0.0) return
         shake = max(0.0, shake - dt * 4.0)
+
+        // ---- v0.9.0: 결승선을 지난 뒤에는 결과 화면 전까지 계속 달린다.
+        if (status == RaceStatus.FINISHED) {
+            stepFinishRollout(dt, input)
+            return
+        }
 
         if (status == RaceStatus.TOWING) {
             towTimer -= dt
@@ -600,11 +622,49 @@ class RaceSim(
             trajectory.add(GhostSample(elapsed, s, lateral))
         }
 
-        if (s >= track.length) {
-            s = track.length
+        if (s >= track.finishS) {
+            // 결승선을 통과해도 속도를 줄이지 않는다 — 도로가 이어지는 만큼 더 달려 빠져나간 뒤
+            // 결과 화면으로 넘어간다([stepFinishRollout]).
+            finishTime = elapsed
             status = RaceStatus.FINISHED
             event(EventKind.NONE, "결승선 통과")
         }
+    }
+
+    /**
+     * v0.9.0: 결승선 통과 후 빠져나가는 주행.
+     *
+     * 예전에는 `status == FINISHED` 가 되는 순간 시뮬레이션이 멈춰, 플레이어 차와 교통 차량이
+     * 결승선 위에서 얼어붙었다(차가 정차한 채 결과 화면이 떠 버림). 이제 결과 화면 전까지
+     * [FINISH_ROLLOUT_S] 초 동안 속도를 유지한 채 계속 달리고, 그동안에는 충돌·코인·페널티를
+     * 새로 계산하지 않는다(이미 끝난 주행이 억울하게 깎이지 않게).
+     */
+    private fun stepFinishRollout(dt: Double, input: Input) {
+        finishRollout += dt
+        elapsed += dt
+        nitroActive = false
+        drifting = false
+        // 브레이크를 밟으면 그때만 감속한다(자동 감속으로 멈춰 서지 않는다).
+        if (input.brake > 0.0) {
+            speed = max(0.0, speed - BRAKE_DECEL * effectiveGrip * input.brake * dt)
+        }
+        val steerCap = STEER_BASE * car.handling * effectiveGrip
+        lateralVel += ((input.steer.coerceIn(-1.0, 1.0) * steerCap) - lateralVel) * min(1.0, dt * 10.0 * effectiveGrip)
+        lateral += lateralVel * dt
+        val limit = playableHalfWidthAt(s)
+        if (abs(lateral) > limit) {
+            lateral = sign(lateral) * limit
+            lateralVel = -lateralVel * 0.2
+        }
+        val oldS = s
+        s += speed * dt
+        // 도로 끝을 넘어가면 마지막 지점에 붙인다(장면 밖으로 나가지 않게).
+        val endLimit = track.length - 1.5
+        if (s > endLimit) s = endLimit
+
+        // 주변 교통 차량도 같이 계속 달린다.
+        updateTraffic(dt, oldS)
+        topSpeed = max(topSpeed, speed)
     }
 
     // ------------------------------------------------------------------ 돌발 기상
