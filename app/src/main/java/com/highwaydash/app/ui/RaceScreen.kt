@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,9 +16,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -330,47 +334,30 @@ fun RaceScreen(
             }
         }
 
-        // ---------------- 상단 HUD
-        // 왼쪽 속도 | 가운데 룸미러 | 오른쪽 경과·일시정지 를 같은 Row 의 세 칸으로 나눠,
-        // 룸미러가 속도·날씨·차선 텍스트를 절대 덮지 않게 한다(가중치로 폭이 서로 침범하지 않는다).
-        // 날씨·차선 배지는 룸미러 아래 줄로 내려 룸미러와의 세로 겹침도 없앤다.
+        // ---------------- 상단 HUD — 속도 · 룸미러 · 경과 (한 줄)
+        // v0.9.1: 드라이버 PiP 카드를 빼고 속도를 키웠다. 날씨·차선·노면·야간·돌발·고스트·보조
+        // 배지는 아래 한 줄로 합쳐 시야를 가리지 않게 했다(넘치면 옆으로 밀린다).
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp)
         ) {
-            // 화면이 좁은 기기(≈320dp)에서는 룸미러와 속도 글자를 함께 줄여 세 칸이 넘치지 않게 한다.
             val hudW = LocalConfiguration.current.screenWidthDp
             val compact = hudW < 350
-            val mirrorW = if (compact) 112.dp else 138.dp
-            val mirrorH = if (compact) 38.dp else 44.dp
-            val speedSp = if (compact) 26 else 30
-            val pipSize = if (compact) 32.dp else 38.dp
-            Row(verticalAlignment = Alignment.Top) {
-                // ---- 왼쪽: 탑승 드라이버 작은 화면 + 속도
-                // v0.3.6: 좌상단에 지금 탑승한 드라이버를 작은 화면(PiP)으로 보여 준다.
-                // 룸미러·미니맵·진행 바와 겹치지 않게 HUD 왼쪽 칸 안에만 들어가고,
-                // 좁은 화면(<350dp)에서는 카드·속도를 함께 줄여 세 칸이 넘치지 않게 한다.
+            val mirrorW = if (compact) 104.dp else 124.dp
+            val mirrorH = if (compact) 34.dp else 40.dp
+            val speedSp = if (compact) 30 else 36
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // ---- 왼쪽: 속도
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        DriverPipCard(driver, pipSize)
-                        Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
-                        Column {
-                            Text(
-                                "$hudSpeedKmh",
-                                color = Hd.Text,
-                                fontSize = speedSp.sp,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1,
-                            )
-                            Text(
-                                "km/h",
-                                color = Hd.Muted,
-                                fontSize = 10.sp,
-                                modifier = Modifier.padding(top = 1.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        "$hudSpeedKmh",
+                        color = Hd.Text,
+                        fontSize = speedSp.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                    )
+                    Text("km/h", color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 // ---- 가운데: 후방 룸미러
                 Box(
@@ -386,22 +373,25 @@ fun RaceScreen(
                     }
                 }
                 // ---- 오른쪽: 경과 + 일시정지
-                Column(
-                    Modifier.weight(1f),
-                    horizontalAlignment = Alignment.End,
-                ) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(formatTime(sim.totalTime), color = Hd.Text, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            Text(
+                                formatTime(sim.totalTime),
+                                color = Hd.Text,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                            )
                             Text("경과", color = Hd.Muted, fontSize = 9.sp)
                         }
                         Spacer(Modifier.width(7.dp))
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(Hd.Surface.copy(alpha = 0.75f))
-                                .border(1.dp, Hd.Stroke, RoundedCornerShape(12.dp))
+                                .border(1.dp, Hd.Stroke, RoundedCornerShape(13.dp))
                                 .pointerInput(Unit) { detectTapGestures { paused = !paused } },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -410,93 +400,60 @@ fun RaceScreen(
                     }
                 }
             }
-            // ---- 날씨·차선 배지 (룸미러 아래 줄, 왼쪽 정렬)
+
+            // ---- 한 줄 요약 배지 (날씨 · 차선 · 노면 · 야간 · 돌발 · 고스트 · 보조)
             Spacer(Modifier.height(7.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                InfoChip(text = "${sim.weatherNow.icon} ${sim.weatherNow.label}", color = Hd.Cyan)
-                InfoChip(
-                    text = "${sim.lanesNow.roundToInt()}차선",
-                    color = if (sim.lanesNow - sim.track.lanes > 0.2) Hd.Green else Hd.Muted,
-                )
-                // v0.7.0: 비포장 구간에서는 노면 배지를 띄워 감속을 안내한다.
-                if (sim.unpavedNow) {
-                    InfoChip(
-                        text = "${sim.surfaceNow.icon} ${sim.surfaceNow.label}",
-                        color = Hd.Amber,
-                    )
-                }
-                // v0.5.0: 야간 터널에서는 헤드라이트를 직접 켜고 끌 수 있다(끄면 시야 급감).
-                if (sim.nightNow) {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (sim.headlightsOn) Hd.Amber.copy(alpha = 0.25f) else Hd.Surface2)
-                            .border(
-                                1.dp,
-                                if (sim.headlightsOn) Hd.Amber else Hd.Stroke,
-                                RoundedCornerShape(50),
-                            )
-                            .pointerInput(sim.headlightsOn) { detectTapGestures { sim.toggleHeadlights() } }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            if (sim.headlightsOn) "💡 헤드라이트 ON" else "💡 OFF",
-                            color = if (sim.headlightsOn) Hd.Amber else Hd.Muted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black,
-                        )
-                    }
-                }
-            }
-            // ---- v0.5.0 돌발 구간·고스트 차이
             val hazardNow = sim.hazardNow
             val ghostDelta = ghost?.deltaAt(sim.elapsed, sim.s)
-            if (hazardNow != null || ghostDelta != null) {
-                Spacer(Modifier.height(5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (hazardNow != null) {
-                        InfoChip(
-                            text = "${hazardNow.kind.icon} ${hazardNow.kind.label} " +
-                                NumFmt.int(hazardNow.remaining(sim.s)) + "m",
-                            color = Hd.Amber,
-                            filled = true,
-                        )
-                    }
-                    if (ghostDelta != null) {
-                        InfoChip(
-                            text = if (ghostDelta <= 0.0) {
-                                "👻 ${NumFmt.fixed(-ghostDelta, 1)}초 앞섬"
-                            } else {
-                                "👻 ${NumFmt.fixed(ghostDelta, 1)}초 뒤짐"
-                            },
-                            color = if (ghostDelta <= 0.0) Hd.Green else Hd.Red,
-                            filled = true,
-                        )
-                    }
+            val chips = RaceHud.chips(
+                weatherIcon = sim.weatherNow.icon,
+                weatherLabel = sim.weatherNow.label,
+                lanes = sim.lanesNow.roundToInt(),
+                baseLanes = sim.track.lanes,
+                unpaved = sim.unpavedNow,
+                surfaceIcon = sim.surfaceNow.icon,
+                surfaceLabel = sim.surfaceNow.label,
+                night = sim.nightNow,
+                headlightsOn = sim.headlightsOn,
+                hazardText = hazardNow?.let {
+                    "${it.kind.icon} ${it.kind.label} " + NumFmt.int(it.remaining(sim.s)) + "m"
+                },
+                ghostText = ghostDelta?.let { d ->
+                    if (d <= 0.0) "👻 " + NumFmt.fixed(-d, 1) + "초 앞섬"
+                    else "👻 " + NumFmt.fixed(d, 1) + "초 뒤짐"
+                },
+                ghostAhead = (ghostDelta ?: 0.0) <= 0.0,
+                assists = activeAssistBadges(sim).map { it.first },
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (chip in chips) {
+                    HudChip(
+                        chip = chip,
+                        onClick = if (chip.tone == RaceHud.Tone.NIGHT) {
+                            { sim.toggleHeadlights() }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
-            // ---- v0.4.0 보조 기능 활성 배지(반자율·FSD·스노우타이어·자석)
-            // 날씨·차선 줄과 따로 한 줄을 써서 좌상단 속도·룸미러·미니맵과 겹치지 않는다.
-            val assists = activeAssistBadges(sim)
-            if (assists.isNotEmpty()) {
-                Spacer(Modifier.height(5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for ((text, color) in assists) {
-                        InfoChip(text = text, color = color, filled = true)
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(7.dp))
             ProgressBar(sim.progress, sim.remaining, course)
         }
 
-        // ---------------- 우상단 내비 미니맵 (상단 HUD 아래, 룸미러와 세로로 분리)
+        // ---------------- 우상단 내비 미니맵 (상단 HUD 아래, 조금 작고 반투명하게)
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 136.dp, end = 12.dp),
+                .padding(top = 132.dp, end = 12.dp),
         ) {
-            Canvas(Modifier.width(112.dp).height(142.dp)) {
+            Canvas(Modifier.width(96.dp).height(124.dp)) {
                 hudTick
                 drawNavMap(sim, textMeasurer, hudTick)
             }
@@ -506,7 +463,7 @@ fun RaceScreen(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(top = 140.dp, end = 126.dp),
+                .padding(top = 136.dp, end = 108.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val nextLane = sim.track.laneTransitionNear(sim.s, 260.0)
@@ -574,15 +531,17 @@ fun RaceScreen(
             }
         }
 
-        // ---------------- 하단 계기 + 조작
+        // ---------------- 하단 계기 + 조작 (내비게이션 바 위)
+        // v0.9.1: 아이템 → 상태 띠(드라이버·코인·추월·내구·니트로) → 조작 버튼 순서로 세 줄만 둔다.
+        // 길게 설명하던 안내 문구와 조향 게이지는 뺐다(도움말 시트에 정리).
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .navigationBarsPadding()
+                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp)
         ) {
             // ---- v0.4.0 보유 아이템 퀵 슬롯: 터치 한 번으로 즉시 발동, ×N 은 남은 개수
-            // 조향·제동·니트로 버튼 줄보다 위에 한 줄로 두어 어떤 버튼과도 겹치지 않는다.
             val slots = ItemShop.items.filter { (stock[it] ?: 0) > 0 }
             if (slots.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -592,7 +551,7 @@ fun RaceScreen(
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .height(44.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0x99060A12))
                                 .border(1.2.dp, tint.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
@@ -631,22 +590,26 @@ fun RaceScreen(
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            // 드라이버 포트레이트 + 패시브
+
+            // ---- 상태 띠: 드라이버 · 코인 · 추월 · 내구 · 니트로
             Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0x99060A12))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DriverAvatar(driver, 40.dp)
-                Spacer(Modifier.width(9.dp))
+                DriverAvatar(driver, 30.dp)
+                Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         "${driver.name} · ${driver.passive.icon} ${driver.passiveText}",
                         color = driver.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "코인 ${sim.coins} · 추월 ${sim.nearMisses}",
@@ -654,21 +617,22 @@ fun RaceScreen(
                         fontSize = 10.sp,
                     )
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HudBar(
-                    "내구도",
-                    (sim.hp / sim.maxHp).toFloat(),
-                    if (sim.hp > sim.maxHp * 0.4) Hd.Green else Hd.Red,
-                    "${sim.hp.roundToInt()}",
-                    Modifier.weight(1f),
-                )
-                HudBar("니트로", sim.nitro.toFloat(), Hd.Cyan, "${(sim.nitro * 100).roundToInt()}%", Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.width(104.dp)) {
+                    MiniGauge(
+                        "내구",
+                        (sim.hp / sim.maxHp).toFloat(),
+                        if (sim.hp > sim.maxHp * 0.4) Hd.Green else Hd.Red,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    MiniGauge("니트로", sim.nitro.toFloat(), Hd.Cyan)
+                }
             }
             Spacer(Modifier.height(10.dp))
+
+            // ---- 조작 버튼 (좌 · 제동 · 니트로 · 우)
             Row(
-                Modifier.fillMaxWidth().height(88.dp),
+                Modifier.fillMaxWidth().height(84.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HoldButton("◀", "좌", Hd.Cyan, Modifier.weight(1f)) { steerHold = if (it) -1.0 else 0.0 }
@@ -681,45 +645,22 @@ fun RaceScreen(
                 ) { nitroHold = it }
                 HoldButton("▶", "우", Hd.Cyan, Modifier.weight(1f)) { steerHold = if (it) 1.0 else 0.0 }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "화면을 좌우로 드래그해도 조향됩니다 · 자동 가속",
-                color = Hd.Muted.copy(alpha = 0.8f),
-                fontSize = 10.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (abs(steerHold) > 0 || abs(dragSteer) > 0.05) {
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(120.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Hd.Stroke)
-                ) {
-                    val s = (steerHold + dragSteer).coerceIn(-1.0, 1.0)
-                    Box(
-                        Modifier
-                            .fillMaxWidth(0.5f)
-                            .fillMaxHeight()
-                            .padding(start = if (s < 0) 0.dp else (60 + s * 60).dp)
-                            .background(Hd.Cyan)
-                    )
-                }
-            }
         }
+
 
         // ---------------- 일시정지
         if (paused && !finished) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color(0xCC050A12)),
+                    .background(Color(0xCC050A12))
+                    .navigationBarsPadding(),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                ) {
                     Text("일시정지", color = Hd.Text, fontSize = 28.sp, fontWeight = FontWeight.Black)
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -924,20 +865,19 @@ private fun ProgressBar(progress: Double, remaining: Double, course: Track) {
     }
 }
 
+/**
+ * v0.9.1: 주행 중 상태 띠 안의 작은 게이지(내구도·니트로) — 폭 104dp 안에 두 줄로 들어간다.
+ */
 @Composable
-private fun HudBar(label: String, value: Float, color: Color, valueText: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
-            Text(valueText, color = Hd.Text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(3.dp))
+private fun MiniGauge(label: String, value: Float, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Hd.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(6.dp))
         Box(
             Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .weight(1f)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
                 .background(Color(0x99000000))
         ) {
             Box(
@@ -947,6 +887,43 @@ private fun HudBar(label: String, value: Float, color: Color, valueText: String,
                     .background(color)
             )
         }
+    }
+}
+
+/**
+ * v0.9.1: 상단 한 줄 배지. 색은 [RaceHud.Tone] 으로만 정한다.
+ * 야간 배지는 눌러서 헤드라이트를 켜고 끌 수 있다(onClick 이 있을 때만).
+ */
+@Composable
+private fun HudChip(chip: RaceHud.Chip, onClick: (() -> Unit)? = null) {
+    val tint = when (chip.tone) {
+        RaceHud.Tone.WEATHER -> Hd.Cyan
+        RaceHud.Tone.LANES -> Hd.Muted
+        RaceHud.Tone.LANES_WIDE -> Hd.Green
+        RaceHud.Tone.SURFACE -> Hd.Amber
+        RaceHud.Tone.NIGHT -> Hd.Amber
+        RaceHud.Tone.HAZARD -> Hd.Amber
+        RaceHud.Tone.AHEAD -> Hd.Green
+        RaceHud.Tone.BEHIND -> Hd.Red
+        RaceHud.Tone.ASSIST -> Hd.Violet
+    }
+    Box(
+        Modifier
+            .heightIn(min = 28.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x99060A12))
+            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(50))
+            .then(if (onClick != null) Modifier.pointerInput(chip.text) { detectTapGestures { onClick() } } else Modifier)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            chip.text,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
     }
 }
 

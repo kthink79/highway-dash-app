@@ -28,7 +28,7 @@ class BackAndLocaleTest {
 
     @Test
     fun `그 밖의 화면 뒤로가기는 홈으로 돌아간다`() {
-        for (s in listOf(Screen.PREP, Screen.RESULT, Screen.DRIVER, Screen.GARAGE)) {
+        for (s in listOf(Screen.RESULT, Screen.DRIVER, Screen.GARAGE, Screen.RECORDS)) {
             assertEquals(BackAction.GO_HOME, BackRules.decide(s, overlayOpen = false))
             assertTrue("$s → 홈", BackRules.changesScreen(s, BackAction.GO_HOME))
         }

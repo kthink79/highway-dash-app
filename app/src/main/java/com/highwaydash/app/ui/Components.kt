@@ -3,6 +3,7 @@ package com.highwaydash.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -377,6 +379,127 @@ fun CarArtwork(car: CarSpec, modifier: Modifier = Modifier) {
             Size(lampW, lampH),
             CornerRadius(3f, 3f),
         )
+    }
+}
+
+/**
+ * v0.9.1: 상단 아이콘 버튼(BGM·도움말). 44dp 터치 영역을 지킨다.
+ */
+@Composable
+fun TopIconButton(
+    icon: String,
+    label: String,
+    onClick: () -> Unit,
+    active: Boolean = false,
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active) Hd.Cyan.copy(alpha = 0.18f) else Hd.Surface)
+            .border(1.dp, if (active) Hd.Cyan else Hd.Stroke, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .size(width = 54.dp, height = 46.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(icon, fontSize = 17.sp, maxLines = 1)
+        Text(
+            label,
+            color = if (active) Hd.Cyan else Hd.Muted,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * v0.9.1: 한 번에 고르는 둥근 칩. 높이 42dp 로 손가락이 편하게, 글자는 13sp 이상.
+ */
+@Composable
+fun ChipButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = Hd.Cyan,
+    height: Dp = 42.dp,
+) {
+    Box(
+        modifier = modifier
+            .height(height)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) color.copy(alpha = 0.18f) else Hd.Surface2)
+            .border(1.dp, if (selected) color else Hd.Stroke, RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            color = if (selected) color else Hd.Text,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 작은 섹션 제목 — 큰 제목 없이 한 줄로 구역을 나눈다. */
+@Composable
+fun SectionLabel(text: String, color: Color = Hd.Muted, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        color = color,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = modifier,
+    )
+}
+
+/** 홈의 차량·드라이버 타일처럼 "지금 고른 것"을 한 장으로 보여 주는 카드. */
+@Composable
+fun SelectionTile(
+    title: String,
+    value: String,
+    sub: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accent: Color = Hd.Cyan,
+    leading: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = 84.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Hd.Surface)
+            .border(1.dp, Hd.Stroke, RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(Modifier.size(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Hd.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(
+                value,
+                color = Hd.Text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                sub,
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        Text("›", color = accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
     }
 }
 

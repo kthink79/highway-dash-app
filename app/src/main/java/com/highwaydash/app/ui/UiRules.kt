@@ -1,0 +1,102 @@
+package com.highwaydash.app.ui
+
+/**
+ * v0.9.1 UI 규칙 모음 — 화면을 띄우지 않고 JVM 단위 테스트로 검증하는 순수 함수들.
+ *
+ * 홈의 큰 버튼 문구/동작과, 주행 HUD 에 올릴 배지 목록을 여기서만 결정한다.
+ * Compose 를 쓰지 않으므로 `./gradlew testDebugUnitTest` 에서 그대로 돈다.
+ */
+
+/** 홈 화면 큰 버튼이 하는 일. */
+internal enum class HomeCtaAction {
+    /** 아직 코스가 없다 → 실제 도로에서 코스 3개를 찾는다. */
+    LOAD_COURSES,
+
+    /** 코스가 준비됐다 → 바로 주행을 시작한다. */
+    START_RACE,
+
+    /** 경로를 계산하는 중 → 누를 수 없다. */
+    NONE,
+}
+
+internal object HomeCta {
+
+    fun action(loading: Boolean, hasCourses: Boolean): HomeCtaAction = when {
+        loading -> HomeCtaAction.NONE
+        hasCourses -> HomeCtaAction.START_RACE
+        else -> HomeCtaAction.LOAD_COURSES
+    }
+
+    fun label(loading: Boolean, hasCourses: Boolean): String = when {
+        loading -> "경로 계산 중…"
+        hasCourses -> "주행 시작"
+        else -> "코스 찾기"
+    }
+
+    fun enabled(loading: Boolean): Boolean = !loading
+
+    /** 버튼 바로 위 한 줄 — 지금 달릴 코스를 한눈에. */
+    fun caption(
+        hasCourses: Boolean,
+        courseLabel: String? = null,
+        distanceKm: String? = null,
+        gradeLabel: String? = null,
+        bestTime: String? = null,
+    ): String {
+        if (!hasCourses) return "출발·도착을 정하면 실제 도로로 코스 3개를 만듭니다"
+        val parts = listOfNotNull(courseLabel, distanceKm, gradeLabel, bestTime?.let { "내 최고 $it" })
+        return parts.joinToString(" · ")
+    }
+}
+
+/**
+ * 주행 HUD 배지 — v0.9.1 에서 여러 줄로 흩어져 있던 날씨·차선·노면·야간·돌발·고스트·보조
+ * 배지를 **한 줄**로 합치기 위한 규칙. 화면을 가리지 않도록 필요한 것만, 정해진 순서로 낸다.
+ */
+internal object RaceHud {
+
+    internal enum class Tone {
+        WEATHER,
+        LANES,
+        LANES_WIDE,
+        SURFACE,
+        NIGHT,
+        HAZARD,
+        AHEAD,
+        BEHIND,
+        ASSIST,
+    }
+
+    internal data class Chip(val text: String, val tone: Tone)
+
+    fun chips(
+        weatherIcon: String,
+        weatherLabel: String,
+        lanes: Int,
+        baseLanes: Int,
+        unpaved: Boolean,
+        surfaceIcon: String = "",
+        surfaceLabel: String = "",
+        night: Boolean = false,
+        headlightsOn: Boolean = false,
+        hazardText: String? = null,
+        ghostText: String? = null,
+        ghostAhead: Boolean = false,
+        assists: List<String> = emptyList(),
+    ): List<Chip> {
+        val out = ArrayList<Chip>(8)
+        out.add(Chip("$weatherIcon $weatherLabel", Tone.WEATHER))
+        out.add(
+            Chip(
+                "${lanes}차선",
+                if (lanes > baseLanes) Tone.LANES_WIDE else Tone.LANES,
+            )
+        )
+        if (unpaved) out.add(Chip("$surfaceIcon $surfaceLabel", Tone.SURFACE))
+        if (night) out.add(Chip(if (headlightsOn) "💡 헤드라이트 ON" else "💡 OFF", Tone.NIGHT))
+        if (hazardText != null) out.add(Chip(hazardText, Tone.HAZARD))
+        if (ghostText != null) out.add(Chip(ghostText, if (ghostAhead) Tone.AHEAD else Tone.BEHIND))
+        for (a in assists) out.add(Chip(a, Tone.ASSIST))
+        return out
+    }
+}
