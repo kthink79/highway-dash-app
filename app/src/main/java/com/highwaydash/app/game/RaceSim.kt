@@ -533,8 +533,12 @@ class RaceSim(
             assistCap = min(assistCap, min(recommendedSpeedForAhead(200.0), fsdSpeedLimit(grip)))
         }
         // v0.5.0: 헤드라이트 없이 어두운 구간을 달리면 앞이 보이지 않아 속도를 낼 수 없다.
-        if (visibilityNow < 0.5) assistCap = min(assistCap, car.topSpeedMps * LOW_VIS_SPEED_CAP)
-        val tractionFactor = 0.72 + 0.28 * grip
+        // v0.9.2: 눈·비 같은 기상 시야 저하는 속도 상한이 아니라 미끄럼으로 느끼게 한다.
+        //         (예전에는 눈보라 구간에서 최고속의 62%로 묶여 "눈이 오면 차가 답답하게 느려진다"는
+        //          느낌의 큰 원인이었다. 이제 밤/터널의 어둠만 속도를 제한한다.)
+        if (nightNow && visibilityNow < 0.5) assistCap = min(assistCap, car.topSpeedMps * LOW_VIS_SPEED_CAP)
+        // v0.9.2: 구동 접지도 그립과 분리 — 눈에서도 가속이 89% 남는다.
+        val tractionFactor = SurfaceDynamics.traction(grip)
         var accel = car.accel * TireMath.accelMul(tire, weatherNow) * tractionFactor *
             (1.0 - (speed / vMax) * (speed / vMax)) *
             (1.0 - (1.0 - BRAKE_RESIDUAL) * input.brake)
@@ -563,8 +567,9 @@ class RaceSim(
         val excess = required - available
         drifting = excess > 0.0
         if (excess > 0.0) {
-            lateralVel -= sign(k) * excess * dt * 0.9
-            speed = max(0.0, speed - excess * 0.35 * dt)
+            // v0.9.2: 미끄러운 노면은 바깥으로 더 크게 흘러가고, 미끄러지는 만큼 속도는 덜 깎인다.
+            lateralVel -= sign(k) * excess * dt * SurfaceDynamics.driftPush(grip)
+            speed = max(0.0, speed - excess * 0.35 * SurfaceDynamics.scrubScale(grip) * dt)
         }
 
         // ---- 측풍
@@ -574,13 +579,19 @@ class RaceSim(
         lateralVel += windNow * dt
 
         // ---- 조향
-        val steerCap = STEER_BASE * car.handling * grip *
+        // v0.9.2: 조향 최대 속도(authority)와 응답(response)을 노면 그립에서 분리했다.
+        //  눈이 와도 방향 전환 속도는 그대로에 가깝고, 대신 차체가 명령보다 더 흘러간다(slide).
+        val steerCap = STEER_BASE * car.handling * SurfaceDynamics.authority(grip) *
             (0.45 + 0.55 * (speed / 45.0).coerceIn(0.0, 1.0))
         val steerCmd = if (fsdAuto) fsdSteerInput(steerCap) else input.steer.coerceIn(-1.0, 1.0)
         assistSteer = if (fsdAuto) steerCmd else 0.0
         val target = steerCmd * steerCap
-        lateralVel += (target - lateralVel) * min(1.0, dt * 10.0 * grip)
-        lateral += lateralVel * dt
+        // 핸들을 놓거나 줄이는 쪽이면 미끄러운 노면에서 옆 속도가 더 오래 살아남는다(관성).
+        // 반대로 핸들을 꺾는 쪽(부호가 바뀌거나 더 키우는 쪽)은 늘 바로 먹는다.
+        val releasing = target * lateralVel >= 0.0 && abs(target) < abs(lateralVel)
+        val hold = if (releasing) SurfaceDynamics.hold(grip) else 1.0
+        lateralVel += (target - lateralVel) * min(1.0, dt * SurfaceDynamics.response(grip) * hold)
+        lateral += lateralVel * dt * SurfaceDynamics.slide(grip)
         // 측풍은 조향과 별개로 차체를 직접 옆으로 민다(카운터 스티어 필요).
         lateral += windNow * 0.55 * dt
 
@@ -648,9 +659,11 @@ class RaceSim(
         if (input.brake > 0.0) {
             speed = max(0.0, speed - BRAKE_DECEL * effectiveGrip * input.brake * dt)
         }
-        val steerCap = STEER_BASE * car.handling * effectiveGrip
-        lateralVel += ((input.steer.coerceIn(-1.0, 1.0) * steerCap) - lateralVel) * min(1.0, dt * 10.0 * effectiveGrip)
-        lateral += lateralVel * dt
+        val rolloutGrip = effectiveGrip
+        val steerCap = STEER_BASE * car.handling * SurfaceDynamics.authority(rolloutGrip)
+        lateralVel += ((input.steer.coerceIn(-1.0, 1.0) * steerCap) - lateralVel) *
+            min(1.0, dt * SurfaceDynamics.response(rolloutGrip))
+        lateral += lateralVel * dt * SurfaceDynamics.slide(rolloutGrip)
         val limit = playableHalfWidthAt(s)
         if (abs(lateral) > limit) {
             lateral = sign(lateral) * limit

@@ -34,12 +34,15 @@ import kotlin.random.Random
  * 원근 투영 카메라. 화면 아래(플레이어)에서 위(지평선)로 갈수록 좁아진다.
  * 종방향 탑다운 시점을 유지하면서도 300m 앞까지 읽을 수 있게 뒤쪽 높은 위치에서 본다.
  */
-class RaceCamera(val w: Float, val h: Float, roadWidthM: Double) {
-    val horizon: Float = h * 0.215f
-    val playerY: Float = h * 0.735f
-    val back: Double = 22.0
+class RaceCamera(val w: Float, val h: Float, roadWidthM: Double, firstPerson: Boolean = false) {
+    val horizon: Float = if (firstPerson) h * 0.40f else h * 0.215f
+    val playerY: Float = if (firstPerson) h * 0.99f else h * 0.735f
+    /** v0.9.2: 1인칭은 카메라를 차 바로 앞(운전석)에 두고 본다. */
+    val back: Double = if (firstPerson) 3.2 else 22.0
     val a: Float = (playerY - horizon) * back.toFloat()
     val focal: Float = (w * 0.94f) * back.toFloat() / roadWidthM.toFloat()
+    /** v0.9.2: 1인칭이면 내 차를 그리지 않는다(보닛·지붕이 화면을 가리지 않게). */
+    val firstPerson: Boolean = firstPerson
 
     fun sx(lat: Double, z: Double): Float = (w / 2f + (lat * focal / z).toFloat())
     fun gy(z: Double): Float = horizon + a / z.toFloat()
@@ -62,10 +65,12 @@ fun DrawScope.drawRaceScene(
     /** v0.5.0: 타임 어택 고스트 차량의 진행 거리(없으면 그리지 않는다). */
     ghostS: Double? = null,
     ghostLateral: Double = 0.0,
+    /** v0.9.2: 1인칭 운전석 시점(2D 폴백 렌더러). */
+    firstPerson: Boolean = false,
 ) {
     val track = sim.track
     val pal = paletteFor(sim.weatherNow)
-    val cam = RaceCamera(size.width, size.height, track.width)
+    val cam = RaceCamera(size.width, size.height, track.width, firstPerson)
     val view = RoadView(sim, cam)
     val rand = Random((t * 7).toInt())
 
@@ -358,23 +363,25 @@ fun DrawScope.drawRaceScene(
             }
         }
 
-        // ---- 플레이어 차량
-        if (wet) {
-            drawWetReflection(cam, 0.0, cam.back, sim.car.widthM, Color(0xFFFF3B4E), 0.55f)
+        // ---- 플레이어 차량 (v0.9.2: 1인칭에서는 그리지 않는다)
+        if (!cam.firstPerson) {
+            if (wet) {
+                drawWetReflection(cam, 0.0, cam.back, sim.car.widthM, Color(0xFFFF3B4E), 0.55f)
+            }
+            drawVehicle(
+                cam = cam,
+                lat = 0.0,
+                z = cam.back,
+                length = sim.car.lengthM,
+                width = sim.car.widthM,
+                body = sim.car.bodyColor,
+                roof = sim.car.accentColor,
+                blinker = false,
+                isPlayer = true,
+                invuln = sim.invuln,
+                bodyStyle = sim.car.body,
+            )
         }
-        drawVehicle(
-            cam = cam,
-            lat = 0.0,
-            z = cam.back,
-            length = sim.car.lengthM,
-            width = sim.car.widthM,
-            body = sim.car.bodyColor,
-            roof = sim.car.accentColor,
-            blinker = false,
-            isPlayer = true,
-            invuln = sim.invuln,
-            bodyStyle = sim.car.body,
-        )
 
         // ---- 대기 원근(먼 곳 안개)
         drawRect(

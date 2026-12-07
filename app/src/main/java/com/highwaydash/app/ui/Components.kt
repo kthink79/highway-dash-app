@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -35,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.highwaydash.app.game.BodyStyle
 import com.highwaydash.app.game.CarSpec
+import com.highwaydash.app.game.PaintSpec
+import com.highwaydash.app.game.WheelStyle
 import com.highwaydash.app.route.DifficultyGrade
 import com.highwaydash.app.route.Track
 import com.highwaydash.app.ui.theme.Hd
@@ -379,6 +382,159 @@ fun CarArtwork(car: CarSpec, modifier: Modifier = Modifier) {
             Size(lampW, lampH),
             CornerRadius(3f, 3f),
         )
+    }
+}
+
+/**
+ * v0.9.2: 차고 상단 차량 카드용 **입체(3/4) 썸네일**.
+ *
+ * 도색([paint])을 그대로 입히고, 차종(해치백·쿠페·SUV·머슬카)의 비율 차이가 한눈에
+ * 보이게 그린다. 기하 계산은 [CarArt3D](순수 Kotlin·단위 테스트 대상)가 맡고 여기서는
+ * 색·그라데이션·그림자만 입힌다.
+ *
+ * 그리는 순서: 바닥 그림자 → 바퀴(차체에 가려 윗부분이 숨는다) → 차체 → 유리 →
+ * 앞면·헤드라이트·그릴 → 미등 → 스포일러·데칼 → 네온 언더글로우.
+ */
+@Composable
+fun CarArtwork3D(
+    car: CarSpec,
+    paint: PaintSpec,
+    modifier: Modifier = Modifier,
+) {
+    val body = paint.bodyColor
+    val light = lerp(body, Color.White, 0.38f)
+    val deep = lerp(body, Color(0xFF05070C), 0.45f)
+    val accent = car.accentColor
+    val art = CarArt3D.of(car.body, paint.spoiler, paint.decal)
+    val glow = if (paint.hasGlow) paint.glowColor else null
+
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        fun off(p: CarArt3D.Pt) = Offset(p.x * w, p.y * h)
+        fun pathOf(pts: List<CarArt3D.Pt>) = Path().apply {
+            pts.forEachIndexed { i, p ->
+                val o = off(p)
+                if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y)
+            }
+            close()
+        }
+
+        // ---- 바닥 그림자
+        drawOval(
+            color = Color(0x5A000000),
+            topLeft = Offset(w * 0.06f, h * 0.80f),
+            size = Size(w * 0.90f, h * 0.17f),
+        )
+        // ---- 네온 언더글로우(고르면 차 밑이 빛난다)
+        if (glow != null) {
+            drawOval(
+                color = glow.copy(alpha = 0.55f),
+                topLeft = Offset(w * 0.12f, h * 0.84f),
+                size = Size(w * 0.78f, h * 0.12f),
+            )
+        }
+
+        // ---- 지붕·보닛 위면(밝은 띠): 위에서 살짝 내려다본 느낌
+        art.part(CarArt3D.Part.TOP_BAND)?.let {
+            drawPath(
+                pathOf(it.points),
+                brush = Brush.verticalGradient(
+                    listOf(lerp(light, Color.White, 0.25f), light),
+                    startY = 0f,
+                    endY = h * 0.62f,
+                ),
+            )
+        }
+
+        // ---- 측면 차체: 위는 하이라이트, 아래는 그림자
+        art.part(CarArt3D.Part.SIDE)?.let {
+            val b = it.bounds
+            drawPath(
+                pathOf(it.points),
+                brush = Brush.verticalGradient(
+                    colors = listOf(light, body, lerp(body, accent, 0.35f), deep),
+                    startY = b[1] * h,
+                    endY = h * 0.90f,
+                ),
+            )
+            // 차체 테두리 — 어두운 배경에서도 실루엣이 떠 보이게
+            drawPath(
+                pathOf(it.points),
+                color = lerp(deep, Color.Black, 0.35f).copy(alpha = 0.85f),
+                style = Stroke(width = max(1f, h * 0.022f)),
+            )
+        }
+
+        // ---- 바퀴: 바퀴집(어두운 테) → 타이어 → 림 → 허브
+        val rimTint = when (paint.wheels) {
+            WheelStyle.SPORT -> Color(0xFFB9C4D6)
+            WheelStyle.MESH -> Color(0xFF8FA0BA)
+            WheelStyle.DEEP_DISH -> Color(0xFFE2E8F2)
+        }
+        for ((i, wheel) in art.wheels.withIndex()) {
+            val rx = wheel.r * h * 1.06f
+            val ry = wheel.r * h
+            val c = Offset(wheel.cx * w, wheel.cy * h)
+            // 바퀴집 그림자 — 차체에 파인 홈처럼 보이게
+            drawOval(
+                color = lerp(deep, Color.Black, 0.45f),
+                topLeft = Offset(c.x - rx * 1.22f, c.y - ry * 1.22f),
+                size = Size(rx * 2.44f, ry * 2.44f),
+            )
+            drawOval(
+                color = Color(0xFF0D1017),
+                topLeft = Offset(c.x - rx, c.y - ry),
+                size = Size(rx * 2f, ry * 2f),
+            )
+            drawOval(
+                color = rimTint.copy(alpha = if (i == 0) 0.78f else 0.92f),
+                topLeft = Offset(c.x - rx * 0.56f, c.y - ry * 0.56f),
+                size = Size(rx * 1.12f, ry * 1.12f),
+            )
+            drawOval(
+                color = Color(0xFF06090E),
+                topLeft = Offset(c.x - rx * 0.26f, c.y - ry * 0.26f),
+                size = Size(rx * 0.52f, ry * 0.52f),
+            )
+        }
+
+        // ---- 옆 유리창 + 반사광
+        art.part(CarArt3D.Part.GLASS)?.let {
+            drawPath(pathOf(it.points), color = Color(0xFF101A2A))
+            drawPath(
+                pathOf(it.points),
+                color = Color(0xFF7FD3F5).copy(alpha = 0.20f),
+                style = Stroke(width = max(1f, h * 0.018f)),
+            )
+        }
+        art.part(CarArt3D.Part.GLASS_SHINE)?.let {
+            drawPath(pathOf(it.points), color = Color.White.copy(alpha = 0.22f))
+        }
+
+        // ---- 앞면 페이시아 · 헤드라이트 · 그릴
+        art.part(CarArt3D.Part.FRONT)?.let {
+            drawPath(pathOf(it.points), color = lerp(body, Color.Black, 0.22f))
+        }
+        art.part(CarArt3D.Part.HEADLIGHT)?.let {
+            drawPath(pathOf(it.points), color = Color(0xFFFFF6C8))
+        }
+        art.part(CarArt3D.Part.GRILLE)?.let {
+            drawPath(pathOf(it.points), color = Color(0xFF0A0D14))
+        }
+
+        // ---- 뒤 미등
+        art.part(CarArt3D.Part.TAILLIGHT)?.let {
+            drawPath(pathOf(it.points), color = Color(0xFFFF4D5E))
+        }
+
+        // ---- 스포일러 · 데칼
+        art.part(CarArt3D.Part.SPOILER)?.let {
+            drawPath(pathOf(it.points), color = lerp(deep, Color.Black, 0.30f))
+        }
+        art.part(CarArt3D.Part.STRIPE)?.let {
+            drawPath(pathOf(it.points), color = Color.White.copy(alpha = 0.78f))
+        }
     }
 }
 

@@ -137,6 +137,14 @@ fun RaceScreen(
     var glView by remember { mutableStateOf<HighwayGlView?>(null) }
     var glFailed by remember { mutableStateOf(false) }
     var sceneReady by remember(runKey) { mutableStateOf(false) }
+    // v0.9.2: 1인칭 ↔ 3인칭 시점. 기본은 3인칭이고, 마지막 선택을 앱이 켜져 있는 동안 기억한다.
+    var firstPerson by remember(runKey) {
+        mutableStateOf(CameraMode.lastFirstPerson)
+    }
+    fun toggleView() {
+        firstPerson = CameraMode.next(firstPerson)
+        CameraMode.lastFirstPerson = firstPerson
+    }
 
     LaunchedEffect(runKey) {
         // GL 스레드가 도로·경치 메시를 만드는 동안 짧게 안내(실제 첫 프레임까지 수백 ms~2s)
@@ -204,6 +212,8 @@ fun RaceScreen(
                         ghost = ghostPose?.let { GhostSnapshot(it.s, it.lateral, ghost.carId) },
                         night = sim.nightNow,
                         headlights = sim.headlightsOn,
+                        // v0.9.2: 운전석 시점이면 렌더러가 카메라를 차 안으로 옮기고 내 차를 숨긴다.
+                        firstPerson = firstPerson,
                     )
                 )
                 // v0.9.0: 결승선을 지나 빠져나가는 주행이 끝났을 때만 결과 화면으로 넘긴다.
@@ -272,6 +282,7 @@ fun RaceScreen(
                     sim, sim.elapsed, textMeasurer,
                     ghostS = ghostPose?.s,
                     ghostLateral = ghostPose?.lateral ?: 0.0,
+                    firstPerson = firstPerson,
                 )
             }
         }
@@ -627,6 +638,9 @@ fun RaceScreen(
                     Spacer(Modifier.height(5.dp))
                     MiniGauge("니트로", sim.nitro.toFloat(), Hd.Cyan)
                 }
+                // v0.9.2: 1인칭 ↔ 3인칭 시점 전환 — 한 손으로 누를 수 있게 엄지 근처(하단 띠)에 둔다.
+                Spacer(Modifier.width(8.dp))
+                ViewToggleButton(firstPerson, ::toggleView)
             }
             Spacer(Modifier.height(10.dp))
 
@@ -924,6 +938,35 @@ private fun HudChip(chip: RaceHud.Chip, onClick: (() -> Unit)? = null) {
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
+    }
+}
+
+/**
+ * v0.9.2: 주행 중 1인칭/3인칭 시점 토글. 44dp 터치 영역을 지키고, 지금 시점을 글자로 보여 준다.
+ */
+@Composable
+private fun ViewToggleButton(firstPerson: Boolean, onToggle: () -> Unit) {
+    val tint = if (firstPerson) Hd.Violet else Hd.Cyan
+    Box(
+        modifier = Modifier
+            .width(46.dp)
+            .height(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (firstPerson) tint.copy(alpha = 0.22f) else Color(0x66060A12))
+            .border(1.2.dp, tint.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+            .pointerInput(firstPerson) { detectTapGestures { onToggle() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("📷", fontSize = 13.sp, maxLines = 1)
+            Text(
+                CameraMode.shortLabel(firstPerson),
+                color = tint,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+            )
+        }
     }
 }
 

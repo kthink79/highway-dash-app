@@ -115,17 +115,22 @@ internal fun GarageScreen(
                 val on = c.id == selectedCar.id
                 Column(
                     Modifier
-                        .width(96.dp)
-                        .heightIn(min = 92.dp)
+                        .width(102.dp)
+                        .heightIn(min = 104.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (on) Hd.Surface2 else Hd.Surface)
                         .border(if (on) 2.dp else 1.dp, if (on) Hd.Cyan else Hd.Stroke, RoundedCornerShape(16.dp))
                         .clickable { onSelectCar(c) }
-                        .padding(8.dp),
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    CarArtwork(c, Modifier.size(32.dp, 44.dp))
-                    Spacer(Modifier.height(4.dp))
+                    // v0.9.2: 탑뷰 2D → 3/4 입체 썸네일(도색·스포일러·데칼 반영)
+                    CarArtwork3D(
+                        car = c,
+                        paint = garage.paintFor(c.id),
+                        modifier = Modifier.width(90.dp).height(50.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         c.name,
                         color = if (on) Hd.Cyan else Hd.Text,

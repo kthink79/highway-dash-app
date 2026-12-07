@@ -99,6 +99,48 @@ object ViewRig {
         )
     }
 
+    // ------------------------------------------------------------------ 1인칭 운전석(v0.9.2)
+
+    /** 운전석 눈높이(m). 지면 기준 — 3인칭 카메라 높이(4.35m)와 달리 차 안에 앉은 높이다. */
+    const val COCKPIT_EYE_Y = 1.28
+
+    /** 차 중심에서 앞유리 쪽으로 띄우는 거리(m). 보닛이 시야 아래로 지나갈 만큼만 앞에 둔다. */
+    const val COCKPIT_FORWARD_M = 0.45
+
+    /** 운전석 좌우 위치(m). 왼쪽 핸들(한국 기준) — 진행 방향의 왼쪽이라 음수. */
+    const val COCKPIT_OFFSET_M = -0.33
+
+    /** 1인칭에서 바라보는 거리(m). 3인칭(34m)보다 멀리 두어 지평선이 화면 가운데에 온다. */
+    const val COCKPIT_LOOK_AHEAD_M = 62.0
+
+    /** 1인칭에서 시선이 내려다보는 양(m). 62m 앞에서 1.7m 아래를 본다(≈1.6°). */
+    const val COCKPIT_LOOK_DROP_M = 1.7
+
+    /**
+     * v0.9.2: 1인칭 운전석 카메라 위치(플레이어 차량 기준).
+     * 3인칭처럼 뒤로 빼지 않고, 차의 진행 방향 축 위에서 운전석 자리에 눈을 둔다.
+     * @return [x, y, z]
+     */
+    fun cockpitEye(pose: TrackPose, lateral: Double): DoubleArray {
+        val px = playerX(pose, lateral)
+        val pz = playerZ(pose, lateral)
+        return doubleArrayOf(
+            px + forwardX(pose.heading) * COCKPIT_FORWARD_M + rightX(pose.heading) * COCKPIT_OFFSET_M,
+            COCKPIT_EYE_Y,
+            pz + forwardZ(pose.heading) * COCKPIT_FORWARD_M + rightZ(pose.heading) * COCKPIT_OFFSET_M,
+        )
+    }
+
+    /** 1인칭에서 바라보는 점 — 앞 도로 위. 브레이크를 밟으면 살짝 더 내려다본다. */
+    fun cockpitLook(eyeX: Double, eyeY: Double, eyeZ: Double, yaw: Double, braking: Boolean): DoubleArray {
+        val drop = COCKPIT_LOOK_DROP_M + if (braking) 0.35 else 0.0
+        return doubleArrayOf(
+            eyeX + forwardX(yaw) * COCKPIT_LOOK_AHEAD_M,
+            eyeY - drop,
+            eyeZ + forwardZ(yaw) * COCKPIT_LOOK_AHEAD_M,
+        )
+    }
+
     // ------------------------------------------------------------------ 행렬
 
     /** 원근 투영 행렬(열 우선 4x4)을 [out]에 채운다. */

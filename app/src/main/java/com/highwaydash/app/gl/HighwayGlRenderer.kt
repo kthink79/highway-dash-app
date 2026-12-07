@@ -63,6 +63,8 @@ data class GlFrameState(
     val night: Boolean = false,
     /** v0.5.0: 헤드라이트 상태(야간 터널에서 끄면 앞이 보이지 않는다). */
     val headlights: Boolean = true,
+    /** v0.9.2: 1인칭 운전석 시점인지(기본 3인칭). */
+    val firstPerson: Boolean = false,
 )
 
 /**
@@ -262,7 +264,13 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         val h = pose.heading
         val playerX = ViewRig.playerX(pose, st.lateral)
         val playerZ = ViewRig.playerZ(pose, st.lateral)
-        val target = ViewRig.targetEye(pose, st.lateral, st.speedKmh)
+        // v0.9.2: 1인칭은 운전석 눈높이(1.28m)에서 앞 도로를 본다. 3인칭은 차 뒤 높은 곳.
+        val firstPerson = st.firstPerson
+        val target = if (firstPerson) {
+            ViewRig.cockpitEye(pose, st.lateral)
+        } else {
+            ViewRig.targetEye(pose, st.lateral, st.speedKmh)
+        }
         val targetEyeX = target[0]
         val targetEyeZ = target[2]
         val eyeH = target[1]
@@ -271,23 +279,30 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             camZ = targetEyeZ
             camYaw = h
         }
-        val follow = 1.0 - exp(-6.0 * dt.toDouble())
+        // 1인칭은 눈이 차 안에 있어 늦게 따라오면 시야가 흔들린다 — 더 빠르게 붙인다.
+        val follow = 1.0 - exp(-(if (firstPerson) 16.0 else 6.0) * dt.toDouble())
         camX += (targetEyeX - camX) * follow
         camZ += (targetEyeZ - camZ) * follow
         camY += (eyeH - camY) * follow
         var yawDelta = h - camYaw
         while (yawDelta > Math.PI) yawDelta -= 2 * Math.PI
         while (yawDelta < -Math.PI) yawDelta += 2 * Math.PI
-        camYaw += yawDelta * (1.0 - exp(-9.0 * dt.toDouble()))
+        camYaw += yawDelta * (1.0 - exp(-(if (firstPerson) 15.0 else 9.0) * dt.toDouble()))
 
         val shake = st.shake
-        val shakeX = sin(st.elapsed * 71.0) * shake * 0.35
-        val shakeY = cos(st.elapsed * 53.0) * shake * 0.22
+        // 1인칭에서는 눈이 차체 안에 있으므로 흔들림도 차체에 붙은 작은 진폭으로 준다.
+        val shakeScale = if (firstPerson) 0.6 else 1.0
+        val shakeX = sin(st.elapsed * 71.0) * shake * 0.35 * shakeScale
+        val shakeY = cos(st.elapsed * 53.0) * shake * 0.22 * shakeScale
         val eyeX = camX + shakeX
         val eyeY = camY + shakeY
         val eyeZ = camZ
 
-        val look = ViewRig.lookPoint(eyeX, eyeY, eyeZ, camYaw, st.braking)
+        val look = if (firstPerson) {
+            ViewRig.cockpitLook(eyeX, eyeY, eyeZ, camYaw, st.braking)
+        } else {
+            ViewRig.lookPoint(eyeX, eyeY, eyeZ, camYaw, st.braking)
+        }
         ViewRig.viewProjection(
             proj = proj,
             view = view,
@@ -382,12 +397,16 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         }
 
         // ---- 플레이어 차량
-        val roll = (pose.curvature * st.speedKmh * st.speedKmh * 0.00055).coerceIn(-0.10, 0.10)
-        carModel(model, playerX, 0.0, playerZ, h, rollDeg = (-roll * 57.2958).toFloat(), pitchDeg = if (st.braking) 1.6f else 0f)
-        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
-        GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
-        GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
-        playerMesh?.draw(p)
+        // v0.9.2: 1인칭에서는 내 차 메시를 그리지 않는다. 운전석에서 차 지붕·뒤통수가
+        // 화면을 가리지 않고, 보닛은 시야 아래로 지나가므로 도로만 깨끗하게 보인다.
+        if (!firstPerson) {
+            val roll = (pose.curvature * st.speedKmh * st.speedKmh * 0.00055).coerceIn(-0.10, 0.10)
+            carModel(model, playerX, 0.0, playerZ, h, rollDeg = (-roll * 57.2958).toFloat(), pitchDeg = if (st.braking) 1.6f else 0f)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+            GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+            playerMesh?.draw(p)
+        }
 
         // ---- v0.5.0 타임 어택 고스트 차량(반투명 3D)
         drawGhost(p, t, st)

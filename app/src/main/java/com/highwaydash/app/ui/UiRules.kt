@@ -100,3 +100,27 @@ internal object RaceHud {
         return out
     }
 }
+
+/**
+ * v0.9.2: 주행 시점(1인칭 ↔ 3인칭) 규칙.
+ *
+ * 기본값은 지금까지처럼 3인칭이고, 한 번 바꾸면 앱을 끄기 전까지 그 선택을 기억한다
+ * ([lastFirstPerson]). 버튼 문구·다음 상태는 순수 함수라 JVM 테스트로 고정한다.
+ */
+internal object CameraMode {
+
+    /** 기본 시점은 3인칭(기존과 동일). */
+    const val DEFAULT_FIRST_PERSON = false
+
+    /** 마지막으로 고른 시점(앱 실행 중 기억). 주행을 새로 시작해도 유지된다. */
+    var lastFirstPerson: Boolean = DEFAULT_FIRST_PERSON
+
+    /** 버튼에 짧게 적는 글자 — 한 손으로 누를 때 바로 읽힌다. */
+    fun shortLabel(firstPerson: Boolean): String = if (firstPerson) "1인칭" else "3인칭"
+
+    /** 지금 화면이 어느 시점인지 알려 주는 한 줄(일시정지 메뉴·버튼 보조 문구). */
+    fun label(firstPerson: Boolean): String =
+        if (firstPerson) "1인칭 · 운전석 시점" else "3인칭 · 추적 시점"
+
+    fun next(firstPerson: Boolean): Boolean = !firstPerson
+}
