@@ -562,44 +562,26 @@ object VehicleBuilder {
     fun buildPlayer(car: CarSpec, paint: PaintSpec, tuning: Tuning = Tuning.STOCK): GlMesh {
         val color = floatArrayOf(paint.bodyColor.red, paint.bodyColor.green, paint.bodyColor.blue)
         val accent = floatArrayOf(car.accentColor.red, car.accentColor.green, car.accentColor.blue)
-        val l = car.lengthM.toFloat()
-        val w = car.widthM.toFloat()
+        val s = shapeOf(car, tuning)
+        val l = s.length
+        val w = s.width
+        val h = s.height
+        val belt = s.belt
+        val drop = s.drop
+        val l2 = s.l2
+        val hw = s.hw
+        val b = MeshBuilder(16_000)
+
         // ---- v0.9.0 튜닝 단계(1=순정 ~ 5=만렙)
         val engineLv = tuning.level(TunePart.ENGINE)
         val turboLv = tuning.level(TunePart.TURBO)
         val tireLv = tuning.level(TunePart.TIRES)
         val nitroLv = tuning.level(TunePart.NITRO)
         val chassisLv = tuning.level(TunePart.CHASSIS)
-        val h = when (car.body) {
-            BodyStyle.HATCH -> 1.46f
-            BodyStyle.COUPE -> 1.28f
-            BodyStyle.SUV -> 1.74f
-            BodyStyle.MUSCLE -> 1.34f
-        }
         // 타이어 튜닝: 광폭·대구경 휠(로워링은 차체 하단을 내려 표현한다)
-        val wheelR = (if (car.body == BodyStyle.SUV) 0.39f else 0.335f) * (1f + 0.008f * (tireLv - 1))
+        val wheelR = s.wheelR
         val wheelHW = 0.12f * (1f + 0.045f * (tireLv - 1))
-        val drop = 0.013f * (tireLv - 1)
-        val belt = h * when (car.body) {
-            BodyStyle.SUV -> 0.56f
-            BodyStyle.COUPE -> 0.62f
-            else -> 0.59f
-        }
-        val l2 = l * 0.5f
-        val hw = w * 0.5f
-        val b = MeshBuilder(16_000)
-
-        val body = listOf(
-            Sec(-l2, hw * 0.64f, h * 0.30f - drop, belt * 0.76f, 2.2f),
-            Sec(-l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.94f, 2.9f),
-            Sec(-l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 1.01f, 3.2f),
-            Sec(-l2 * 0.45f, hw, h * 0.10f - drop, belt * 1.03f, 3.4f),
-            Sec(0f, hw, h * 0.10f - drop, belt, 3.4f),
-            Sec(l2 * 0.45f, hw, h * 0.10f - drop, belt * 0.96f, 3.4f),
-            Sec(l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 0.88f, 3.0f),
-            Sec(l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.78f, 2.6f),
-            Sec(l2, hw * 0.64f, h * 0.26f - drop, belt * 0.62f, 2.2f),
-        )
+        val body = s.body
         loft(b, body, RING, color, GlFormat.FLAG_CAR_PAINT)
 
         val cabinFront = l2 * if (car.body == BodyStyle.HATCH) 0.30f else 0.34f
@@ -787,6 +769,168 @@ object VehicleBuilder {
         // 번호판
         b.box(0f, h * 0.26f, -l2 * 0.94f, 0.46f, 0.12f, 0.05f, 0.92f, 0.92f, 0.86f, GlFormat.FLAG_EMISSIVE)
         return GlMesh(b.build())
+    }
+
+    // ================================================================ v0.9.3 보닛(1인칭)
+
+    /**
+     * v0.9.3: 1인칭 운전석 화면 아래에 걸리는 **보닛(후드) 메시**.
+     *
+     * v0.9.2 1인칭은 내 차 메시를 아예 그리지 않아 "차에 앉아 있다"는 느낌이 없었다. 차 전체를
+     * 그리면 지붕·A필러·룸미러가 시야를 가리므로, 앞유리 밑(카울)부터 코끝까지만 잘라 낸
+     * 앞부분만 따로 만든다. 도색·데칼·후드 덕트·헤드램프가 주행 중인 차와 같은 값으로 들어가
+     * 화면 아래에 자연스럽게 깔린다(차체 높이 때문에 화면을 가리지 않게 눈높이는
+     * [ViewRig.cockpitEyeHeightM]로 차종마다 맞춘다).
+     */
+    fun buildHood(car: CarSpec, paint: PaintSpec, tuning: Tuning = Tuning.STOCK): GlMesh {
+        val color = floatArrayOf(paint.bodyColor.red, paint.bodyColor.green, paint.bodyColor.blue)
+        val accent = floatArrayOf(car.accentColor.red, car.accentColor.green, car.accentColor.blue)
+        val s = shapeOf(car, tuning)
+        val body = s.body
+        val l2 = s.l2
+        val hw = s.hw
+        val h = s.height
+        val belt = s.belt
+        val b = MeshBuilder(6_000)
+
+        // 앞유리 밑(카울)부터 코끝까지. 잘린 뒤쪽 끝은 카울 띠로 막는다.
+        val hoodRear = s.cabinFront - 0.03f
+        val secs = ArrayList<Sec>(body.size + 1)
+        secs.add(sectionAt(body, hoodRear))
+        for (sec in body) if (sec.z > hoodRear + 1e-4f) secs.add(sec)
+        loft(b, secs, RING, color, GlFormat.FLAG_CAR_PAINT)
+
+        val cowlZ = hoodRear + 0.06f
+        val cowlTop = topAt(body, cowlZ)
+        b.box(0f, cowlTop + 0.006f, cowlZ, hw * 1.34f, 0.018f, 0.11f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+
+        // 보닛 컷라인(좌우) — 앞유리 밑에서 코끝까지 얇은 이음매
+        val seam = floatArrayOf(0.055f, 0.060f, 0.070f)
+        for (sx in intArrayOf(-1, 1)) {
+            var z = hoodRear + 0.16f
+            while (z < l2 * 0.90f) {
+                val y = topAt(body, z)
+                val localW = widthAt(body, z)
+                b.box(sx * localW * 0.90f, y + 0.004f, z, 0.018f, 0.008f, 0.20f, seam[0], seam[1], seam[2], GlFormat.FLAG_MATTE)
+                z += 0.20f
+            }
+        }
+
+        // ---- 튜닝 외형: 후드 덕트·스쿠프(주행 중인 차와 같은 모양)
+        val engineLv = tuning.level(TunePart.ENGINE)
+        if (engineLv >= 2) {
+            val ventW = if (engineLv >= 4) 0.26f else 0.17f
+            for (sx in intArrayOf(-1, 1)) {
+                val z = l2 * 0.62f
+                val y = topAt(body, z) + 0.012f
+                b.box(sx * s.width * 0.20f, y, z, ventW, 0.035f, s.length * 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                b.box(sx * s.width * 0.20f, y + 0.02f, z, ventW * 0.72f, 0.02f, s.length * 0.07f, 0.02f, 0.02f, 0.025f, GlFormat.FLAG_MATTE)
+            }
+        }
+        if (engineLv >= 5) {
+            val z = l2 * 0.52f
+            val y = topAt(body, z) + 0.03f
+            b.box(0f, y, z, s.width * 0.30f, 0.09f, s.length * 0.16f, color[0] * 0.92f, color[1] * 0.92f, color[2] * 0.92f, GlFormat.FLAG_CAR_PAINT)
+            b.box(0f, y + 0.02f, z + s.length * 0.075f, s.width * 0.24f, 0.05f, 0.03f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+        }
+
+        // ---- 데칼: 앞유리에서 코끝까지 두 줄(차체 표면을 따라간다)
+        if (paint.decal == Decal.DOUBLE_STRIPE) {
+            for (sx in intArrayOf(-1, 1)) {
+                var z = hoodRear + 0.10f
+                while (z < l2 * 0.94f) {
+                    val z2 = (z + 0.22f).coerceAtMost(l2 * 0.94f)
+                    val y0 = topAt(body, z) + 0.012f
+                    val y1 = topAt(body, z2) + 0.012f
+                    val x = sx * 0.17f
+                    b.quad(
+                        floatArrayOf(x - 0.05f, y0, z), floatArrayOf(x + 0.05f, y0, z),
+                        floatArrayOf(x + 0.05f, y1, z2), floatArrayOf(x - 0.05f, y1, z2),
+                        0f, 1f, 0f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT,
+                    )
+                    z = z2
+                }
+            }
+        }
+
+        // ---- 앞면: 코끝의 둥근 단면(loft cap)만으로 충분하다. 범퍼·그릴·램프 하우징은
+        //      정면에서 보는 부품이라 운전석 시점에서는 보닛 위로 떠 보이기만 한다.
+        return GlMesh(b.build())
+    }
+
+    /** 보닛 앞끝(노즈)의 높이(m) — 1인칭 눈높이를 차종에 맞추는 기준. */
+    fun hoodNoseTopM(car: CarSpec): Double {
+        val s = shapeOf(car, Tuning.STOCK)
+        return topAt(s.body, s.l2).toDouble()
+    }
+
+    /** 두 단면 사이를 선형 보간해 [z] 단면을 만든다(잘라 낸 보닛의 뒤쪽 끝). */
+    private fun sectionAt(sections: List<Sec>, z: Float): Sec {
+        for (i in 0 until sections.size - 1) {
+            val a = sections[i]
+            val c = sections[i + 1]
+            if (z in a.z..c.z && c.z > a.z) {
+                val t = (z - a.z) / (c.z - a.z)
+                return Sec(
+                    z = z,
+                    halfWidth = a.halfWidth + (c.halfWidth - a.halfWidth) * t,
+                    bottom = a.bottom + (c.bottom - a.bottom) * t,
+                    top = a.top + (c.top - a.top) * t,
+                    round = a.round + (c.round - a.round) * t,
+                )
+            }
+        }
+        return sections.last()
+    }
+
+    /**
+     * 차체 치수. 빌더·보닛·쇼룸이 같은 숫자를 쓰도록 한 곳에서 계산한다.
+     */
+    private data class BodyShape(
+        val length: Float,
+        val width: Float,
+        val height: Float,
+        val belt: Float,
+        val drop: Float,
+        val l2: Float,
+        val hw: Float,
+        val cabinFront: Float,
+        val wheelR: Float,
+        val body: List<Sec>,
+    )
+
+    private fun shapeOf(car: CarSpec, tuning: Tuning): BodyShape {
+        val tireLv = tuning.level(TunePart.TIRES)
+        val l = car.lengthM.toFloat()
+        val w = car.widthM.toFloat()
+        val h = when (car.body) {
+            BodyStyle.HATCH -> 1.46f
+            BodyStyle.COUPE -> 1.28f
+            BodyStyle.SUV -> 1.74f
+            BodyStyle.MUSCLE -> 1.34f
+        }
+        val wheelR = (if (car.body == BodyStyle.SUV) 0.39f else 0.335f) * (1f + 0.008f * (tireLv - 1))
+        val drop = 0.013f * (tireLv - 1)
+        val belt = h * when (car.body) {
+            BodyStyle.SUV -> 0.56f
+            BodyStyle.COUPE -> 0.62f
+            else -> 0.59f
+        }
+        val l2 = l * 0.5f
+        val hw = w * 0.5f
+        val body = listOf(
+            Sec(-l2, hw * 0.64f, h * 0.30f - drop, belt * 0.76f, 2.2f),
+            Sec(-l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.94f, 2.9f),
+            Sec(-l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 1.01f, 3.2f),
+            Sec(-l2 * 0.45f, hw, h * 0.10f - drop, belt * 1.03f, 3.4f),
+            Sec(0f, hw, h * 0.10f - drop, belt, 3.4f),
+            Sec(l2 * 0.45f, hw, h * 0.10f - drop, belt * 0.96f, 3.4f),
+            Sec(l2 * 0.80f, hw * 0.99f, h * 0.11f - drop, belt * 0.88f, 3.0f),
+            Sec(l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.78f, 2.6f),
+            Sec(l2, hw * 0.64f, h * 0.26f - drop, belt * 0.62f, 2.2f),
+        )
+        val cabinFront = l2 * if (car.body == BodyStyle.HATCH) 0.30f else 0.34f
+        return BodyShape(l, w, h, belt, drop, l2, hw, cabinFront, wheelR, body)
     }
 
     // ================================================================ 공통 부품

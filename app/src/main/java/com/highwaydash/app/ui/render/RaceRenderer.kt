@@ -412,11 +412,76 @@ fun DrawScope.drawRaceScene(
                 )
             }
         }
+
+        // ---- v0.9.3: 1인칭 보닛 (2D 폴백) — 화면 아래 15%에 내 차 후드가 깔린다
+        if (cam.firstPerson) drawCockpitHood(cam, sim.car.bodyColor, sim.car.accentColor)
     }
 }
 
-private fun DrawScope.drawSigns(sim: RaceSim, cam: RaceCamera, textMeasurer: TextMeasurer) {
-    val track = sim.track
+/**
+ * v0.9.3: 1인칭 운전석 보닛(2D 폴백 렌더러).
+ *
+ * GL 을 쓸 수 없는 기기에서도 화면 아래 15% 남짓에 내 차 후드가 깔려 "차에 앉아 있다"는
+ * 느낌이 나게 한다. 도색은 차체 색, 엣지는 어두운 카울 띠, 데칼은 강조색 두 줄.
+ */
+private fun DrawScope.drawCockpitHood(cam: RaceCamera, body: Color, accent: Color) {
+    val w = size.width
+    val h = size.height
+    val topY = h * 0.852f
+    val topL = w * 0.14f
+    val topR = w * 0.86f
+    val dip = h * 0.014f
+
+    val hood = Path().apply {
+        moveTo(0f, h)
+        lineTo(topL, topY)
+        quadraticBezierTo(w * 0.5f, topY - dip, topR, topY)
+        lineTo(w, h)
+        close()
+    }
+    drawPath(
+        hood,
+        brush = Brush.verticalGradient(
+            listOf(body, body.copy(alpha = 0.92f), Color(0xFF06090F)),
+            startY = topY,
+            endY = h,
+        ),
+    )
+
+    // 앞유리 밑 카울(검은 띠) + 후드 엣지 하이라이트
+    val edge = Path().apply {
+        moveTo(topL, topY)
+        quadraticBezierTo(w * 0.5f, topY - dip, topR, topY)
+    }
+    drawPath(edge, color = Color(0xFF05080D), style = Stroke(width = max(1.5f, h * 0.006f)))
+    drawPath(
+        Path().apply {
+            moveTo(topL, topY + h * 0.006f)
+            quadraticBezierTo(w * 0.5f, topY - dip + h * 0.006f, topR, topY + h * 0.006f)
+        },
+        color = Color(0x33FFFFFF),
+        style = Stroke(width = max(1f, h * 0.002f)),
+    )
+
+    // 데칼 두 줄(강조색) — 화면 아래로 갈수록 벌어진다
+    val stripeTop = w * 0.028f
+    for (sx in intArrayOf(-1, 1)) {
+        val x0 = w * 0.5f + sx * w * 0.06f
+        val x1 = w * 0.5f + sx * w * 0.12f
+        drawPath(
+            Path().apply {
+                moveTo(x0 - stripeTop, topY - dip * 0.5f)
+                lineTo(x0 + stripeTop, topY - dip * 0.5f)
+                lineTo(x1 + stripeTop * 2.2f, h)
+                lineTo(x1 - stripeTop * 2.2f, h)
+                close()
+            },
+            color = accent.copy(alpha = 0.85f),
+        )
+    }
+}
+
+private fun DrawScope.drawSigns(sim: RaceSim, cam: RaceCamera, textMeasurer: TextMeasurer) {    val track = sim.track
     val spacing = 1000.0
     val first = floor(sim.s / spacing).toInt() - 1
     for (k in first..first + 2) {

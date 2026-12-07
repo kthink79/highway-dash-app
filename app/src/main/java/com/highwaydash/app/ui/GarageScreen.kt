@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,11 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.highwaydash.app.core.NumFmt
 import com.highwaydash.app.game.CarPalette
 import com.highwaydash.app.game.CarSpec
@@ -47,12 +50,15 @@ import com.highwaydash.app.game.Decal
 import com.highwaydash.app.game.Garage
 import com.highwaydash.app.game.GarageState
 import com.highwaydash.app.game.ItemShop
+import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.PlateRules
 import com.highwaydash.app.game.Spoiler
 import com.highwaydash.app.game.TireType
 import com.highwaydash.app.game.TunePart
+import com.highwaydash.app.game.Tuning
 import com.highwaydash.app.game.TuningMath
 import com.highwaydash.app.game.WheelStyle
+import com.highwaydash.app.gl.GarageGlView
 import com.highwaydash.app.ui.theme.Hd
 import kotlin.math.roundToInt
 
@@ -147,6 +153,12 @@ internal fun GarageScreen(
                 }
             }
         }
+
+        // ---- v0.9.3: 쇼룸 턴테이블 — 고른 차를 3/4 각도로 천천히 돌려 보여 준다.
+        //      스크롤 영역 **밖**에 둔다: GL 표면(SurfaceView)은 부모의 클립을 따르지 않아
+        //      스크롤로 영역을 벗어나면 다른 카드 위에 떠 보이기 때문이다. 색·외관을 바꿀 때
+        //      바로 위에서 차가 같이 바뀌는 장점도 있다.
+        GarageShowroom(car = selectedCar, paint = paint, tuning = tuning)
 
         // ---- 구역 탭
         Row(
@@ -259,6 +271,97 @@ internal fun GarageScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
             )
+        }
+    }
+}
+
+/**
+ * v0.9.3: 차고 쇼룸 — 고른 차를 **실제 주행 3D 메시 그대로** 3/4 각도에서 천천히 돌린다.
+ *
+ * 사용자 피드백(2026-12-07): "차고에서 차량 모습이 측면이 아니라 대각, 측면이 같이 보이면
+ * 더 좋을 거 같은데 아니면 느리게 회전을 하는 것도 좋겠어".
+ * 주행 화면과 같은 GL 메시·셰이더를 쓰므로 도색·데칼·스포일러·튜닝 외형이 그대로 보이고,
+ * 26초에 한 바퀴 천천히 돈다.
+ * GL 을 쓸 수 없는 기기에서는 같은 자리에 2D 입체 그림([CarArtwork3D])을 보여 준다.
+ */
+@Composable
+private fun GarageShowroom(car: CarSpec, paint: PaintSpec, tuning: Tuning) {
+    var glFailed by remember { mutableStateOf(false) }
+    var appliedCarId by remember { mutableStateOf<String?>(null) }
+    var appliedPaint by remember { mutableStateOf<PaintSpec?>(null) }
+    var appliedTuning by remember { mutableStateOf<Tuning?>(null) }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Hd.Surface)
+            .border(1.dp, paint.bodyColor.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            .padding(8.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    // 카드 비를 고정해 기기 폭이 달라도 차가 같은 비율로 보인다(세로 크롭 방지).
+                    .aspectRatio(1.9f)
+                    .background(Color(0xFF070B12)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (glFailed) {
+                    CarArtwork3D(
+                        car = car,
+                        paint = paint,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1.9f).padding(horizontal = 10.dp),
+                    )
+                } else {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            val view = runCatching { GarageGlView(ctx) }.getOrNull()
+                            if (view == null) {
+                                val holder = android.view.View(ctx)
+                                holder.post { glFailed = true }
+                                holder
+                            } else {
+                                view.onFailure = { glFailed = true }
+                                runCatching { view.setCar(car, paint, tuning) }
+                                    .onFailure { glFailed = true }
+                                appliedCarId = car.id
+                                appliedPaint = paint
+                                appliedTuning = tuning
+                                view
+                            }
+                        },
+                        update = { v ->
+                            if (v is GarageGlView &&
+                                (appliedCarId != car.id || appliedPaint != paint || appliedTuning != tuning)
+                            ) {
+                                v.setCar(car, paint, tuning)
+                                appliedCarId = car.id
+                                appliedPaint = paint
+                                appliedTuning = tuning
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("360° 쇼룸", color = Hd.Cyan, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "앞면·옆면이 함께 보이는 3/4 각도로 천천히 회전",
+                    color = Hd.Muted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

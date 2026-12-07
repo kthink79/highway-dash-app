@@ -101,8 +101,25 @@ object ViewRig {
 
     // ------------------------------------------------------------------ 1인칭 운전석(v0.9.2)
 
-    /** 운전석 눈높이(m). 지면 기준 — 3인칭 카메라 높이(4.35m)와 달리 차 안에 앉은 높이다. */
+    /**
+     * 운전석 눈높이(m)의 기본값. 지면 기준 — 3인칭 카메라 높이(4.35m)와 달리 차 안에 앉은 높이다.
+     *
+     * v0.9.3: 실제 주행에서는 차종마다 보닛 끝 높이가 달라([COCKPIT_EYE_ABOVE_HOOD_M]) 눈높이를
+     * 차체에서 계산해 넘긴다. 이 상수는 그 계산을 쓰지 않는 호출(테스트·옛 경로)의 기본값이다.
+     */
     const val COCKPIT_EYE_Y = 1.28
+
+    /**
+     * v0.9.3: 1인칭에서 눈이 **보닛 앞끝(노즈) 위로** 얼마나 높은지(m).
+     *
+     * 눈높이를 고정하면 차종(쿠페 1.28m ~ SUV 1.74m)마다 화면 아래에 깔리는 보닛 양이
+     * 달라진다 — SUV 는 보닛이 높아 화면을 22% 넘게 가렸다. 보닛 끝에서 같은 높이만큼
+     * 눈을 두면 어느 차든 화면 아래 14~17%에 보닛 윗면과 엣지가 자연스럽게 걸린다.
+     */
+    const val COCKPIT_EYE_ABOVE_HOOD_M = 0.92
+
+    /** 보닛 앞끝 높이(m)에서 1인칭 눈높이(m)를 구한다. */
+    fun cockpitEyeHeightM(hoodNoseTopM: Double): Double = hoodNoseTopM + COCKPIT_EYE_ABOVE_HOOD_M
 
     /** 차 중심에서 앞유리 쪽으로 띄우는 거리(m). 보닛이 시야 아래로 지나갈 만큼만 앞에 둔다. */
     const val COCKPIT_FORWARD_M = 0.45
@@ -121,12 +138,16 @@ object ViewRig {
      * 3인칭처럼 뒤로 빼지 않고, 차의 진행 방향 축 위에서 운전석 자리에 눈을 둔다.
      * @return [x, y, z]
      */
-    fun cockpitEye(pose: TrackPose, lateral: Double): DoubleArray {
+    fun cockpitEye(
+        pose: TrackPose,
+        lateral: Double,
+        eyeY: Double = COCKPIT_EYE_Y,
+    ): DoubleArray {
         val px = playerX(pose, lateral)
         val pz = playerZ(pose, lateral)
         return doubleArrayOf(
             px + forwardX(pose.heading) * COCKPIT_FORWARD_M + rightX(pose.heading) * COCKPIT_OFFSET_M,
-            COCKPIT_EYE_Y,
+            eyeY,
             pz + forwardZ(pose.heading) * COCKPIT_FORWARD_M + rightZ(pose.heading) * COCKPIT_OFFSET_M,
         )
     }

@@ -115,6 +115,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     /** v0.7.0: 아틀라스 페이지별 텍스처 + 안내판 메시. */
     private var signBatches: List<SignBatch> = emptyList()
     private var playerMesh: GlMesh? = null
+    /** v0.9.3: 1인칭 운전석에서 화면 아래에 깔리는 보닛 메시. */
+    private var hoodMesh: GlMesh? = null
     private var ghostMesh: GlMesh? = null
     private var ghostCarId: String? = null
     private var trafficMeshes: Map<TrafficKind, List<GlMesh>> = emptyMap()
@@ -134,6 +136,10 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
 
     private var viewW = 1
     private var viewH = 1
+
+    /** v0.9.3: 1인칭 눈높이 캐시(차가 바뀔 때만 다시 계산). */
+    private var eyeHeightCarId: String? = null
+    private var eyeHeightM = ViewRig.COCKPIT_EYE_Y
 
     // 부드러운 카메라 추적
     private var camX = Double.NaN
@@ -195,6 +201,7 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             sky = SkyMesh().also { it.upload() }
             groundMesh = GlMesh(groundVertices()).also { it.upload() }
             playerMesh = buildPlayerMesh()
+            hoodMesh = buildHoodMesh()
             trafficMeshes = TrafficKind.entries.associateWith { kind ->
                 (0 until VehicleBuilder.trafficColors.size).map { i ->
                     VehicleBuilder.buildTraffic(kind, i).also { it.upload() }
@@ -250,6 +257,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
             playerDirty = false
             playerMesh?.release()
             playerMesh = buildPlayerMesh()
+            hoodMesh?.release()
+            hoodMesh = buildHoodMesh()
         }
 
         val st = state
@@ -264,10 +273,11 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         val h = pose.heading
         val playerX = ViewRig.playerX(pose, st.lateral)
         val playerZ = ViewRig.playerZ(pose, st.lateral)
-        // v0.9.2: 1인칭은 운전석 눈높이(1.28m)에서 앞 도로를 본다. 3인칭은 차 뒤 높은 곳.
+        // v0.9.2: 1인칭은 운전석 눈높이에서 앞 도로를 본다. 3인칭은 차 뒤 높은 곳.
+        // v0.9.3: 1인칭 눈높이는 차종의 보닛 끝 높이에서 계산한다(화면 아래 보닛 양을 일정하게).
         val firstPerson = st.firstPerson
         val target = if (firstPerson) {
-            ViewRig.cockpitEye(pose, st.lateral)
+            ViewRig.cockpitEye(pose, st.lateral, cockpitEyeHeight())
         } else {
             ViewRig.targetEye(pose, st.lateral, st.speedKmh)
         }
@@ -397,10 +407,25 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         }
 
         // ---- 플레이어 차량
-        // v0.9.2: 1인칭에서는 내 차 메시를 그리지 않는다. 운전석에서 차 지붕·뒤통수가
+        // v0.9.2: 1인칭에서는 내 차 전체 메시를 그리지 않는다. 운전석에서 차 지붕·뒤통수가
         // 화면을 가리지 않고, 보닛은 시야 아래로 지나가므로 도로만 깨끗하게 보인다.
-        if (!firstPerson) {
-            val roll = (pose.curvature * st.speedKmh * st.speedKmh * 0.00055).coerceIn(-0.10, 0.10)
+        // v0.9.3: 대신 앞유리 밑부터 코끝까지만 자른 보닛 메시를 같은 차체 변환으로 그린다.
+        //         화면 아래 13~15%에 도색·데칼이 반영된 후드 윗면과 엣지가 걸린다.
+        val roll = (pose.curvature * st.speedKmh * st.speedKmh * 0.00055).coerceIn(-0.10, 0.10)
+        if (firstPerson) {
+            hoodMesh?.let { hood ->
+                // 카메라 흔들림은 눈에만 주면 차체와 따로 놀므로 보닛에도 같은 변위를 준다.
+                carModel(
+                    model, playerX + shakeX, shakeY, playerZ, h,
+                    rollDeg = (-roll * 57.2958).toFloat(),
+                    pitchDeg = if (st.braking) 1.6f else 0f,
+                )
+                Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+                GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
+                GLES20.glUniformMatrix4fv(p.uniform("uModel"), 1, false, model, 0)
+                hood.draw(p)
+            }
+        } else {
             carModel(model, playerX, 0.0, playerZ, h, rollDeg = (-roll * 57.2958).toFloat(), pitchDeg = if (st.braking) 1.6f else 0f)
             Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
             GLES20.glUniformMatrix4fv(p.uniform("uMVP"), 1, false, mvp, 0)
@@ -556,6 +581,8 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
         old?.release()
         playerMesh?.release()
         playerMesh = buildPlayerMesh()
+        hoodMesh?.release()
+        hoodMesh = buildHoodMesh()
         ghostMesh?.release()
         ghostMesh = null
         ghostCarId = null
@@ -649,6 +676,31 @@ class HighwayGlRenderer : GLSurfaceView.Renderer {
     private fun buildPlayerMesh(): GlMesh? {
         val c = car ?: return null
         return VehicleBuilder.buildPlayer(c, paint, tuning).also { it.upload() }
+    }
+
+    /** v0.9.3: 보닛 메시. 1인칭에서만 쓰지만 차를 바꿀 때 같이 만들어 둔다. */
+    private fun buildHoodMesh(): GlMesh? {
+        val c = car ?: return null
+        return try {
+            VehicleBuilder.buildHood(c, paint, tuning).also { it.upload() }
+        } catch (t: Throwable) {
+            Log.e(TAG, "보닛 메시 생성 실패 — 보닛 없이 주행합니다", t)
+            null
+        }
+    }
+
+    /** 1인칭 눈높이 — 보닛 끝 높이에 맞춰 차종마다 다르다(보닛이 화면을 너무 가리지 않게). */
+    private fun cockpitEyeHeight(): Double {
+        val c = car ?: return ViewRig.COCKPIT_EYE_Y
+        if (c.id == eyeHeightCarId) return eyeHeightM
+        val h = try {
+            ViewRig.cockpitEyeHeightM(VehicleBuilder.hoodNoseTopM(c))
+        } catch (t: Throwable) {
+            ViewRig.COCKPIT_EYE_Y
+        }
+        eyeHeightCarId = c.id
+        eyeHeightM = h
+        return h
     }
 
     /**

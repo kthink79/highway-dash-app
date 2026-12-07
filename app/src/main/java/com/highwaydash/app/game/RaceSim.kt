@@ -232,6 +232,15 @@ class RaceSim(
         /** 스폰 때의 최소 간격(m)과 속도 비례 여유(초). */
         const val SPAWN_MIN_GAP = 12.0
         const val SPAWN_HEADWAY = 1.1
+
+        /**
+         * v0.9.3: 교통 차량을 지우는 도로 끝 여유(m). 트랙은 결승선 너머 [TrackBuilder.FINISH_RUNOUT_M]
+         * (130m)만큼 빠져나가는 길을 남기는데, 그 끝을 넘어간 차는 화면상 트랙 마지막 지점에
+         * 겹쳐 그려져 멈춘 것처럼 보였다. 끝 6m 전에서 지우고, 스폰도 그보다 앞에서만 한다.
+         */
+        const val TRAFFIC_END_KEEP_M = 6.0
+        /** 도로 끝에서 새 차를 세우지 않는 여유(m) — 차체 절반 + 앞쪽 공간. */
+        const val SPAWN_END_MARGIN_M = 30.0
     }
 
     private val rnd = Random(seed)
@@ -748,7 +757,13 @@ class RaceSim(
         for (t in traffic) animateLane(t, dt)
         advanceTraffic(dt)
         enforceTrafficSeparation()
-        traffic.removeAll { it.s < oldS - 120.0 || it.s > oldS + 1600.0 }
+        // v0.9.3: 도로 끝(결승선 너머 빠져나가는 구간의 끝)을 지난 차는 지운다.
+        // 예전에는 s만 계속 커지고 화면에는 트랙 마지막 지점에 붙어 그려져, 결승선 부근에서
+        // 교통 차량들이 한 점에 겹친 채 멈춰 선 것처럼 보였다(사용자: "여전히 종점에서는 다른
+        // 차들이 다 멈춰 있어"). 도로가 끝나면 차는 빠져나간 것으로 본다.
+        traffic.removeAll {
+            it.s < oldS - 120.0 || it.s > oldS + 1600.0 || it.s > roadEndS()
+        }
 
         // 앞쪽에 차량을 계속 채워 넣는다.
         if (trafficEnabled) {
@@ -757,6 +772,8 @@ class RaceSim(
                 guard++
                 spawnCursor = max(spawnCursor, oldS + 200.0)
                 if (spawnCursor > oldS + 1200.0) break
+                // 도로 끝을 넘어선 자리에는 세우지 않는다(보이지 않는 곳에 멈춘 차가 남는다).
+                if (spawnCursor > roadEndS() - SPAWN_END_MARGIN_M) break
                 // 자리가 없으면 그 지점은 건너뛰고 더 앞에서 다시 시도한다(예전에는 곧바로 멈춰
                 // 교통량이 목표치에 못 미치는 일이 있었다).
                 spawnOne(spawnCursor)
@@ -764,6 +781,9 @@ class RaceSim(
             }
         }
     }
+
+    /** 교통 차량이 달릴 수 있는 마지막 지점(트랙 끝). 도로 끝을 넘어가면 지운다. */
+    private fun roadEndS(): Double = track.length - TRAFFIC_END_KEEP_M
 
     /** 차로 띠 판정에 쓰는 횡 오프셋. 차선 변경 중이면 실제 횡위치가 그대로 나온다. */
     private fun latOf(t: TrafficVehicle, atS: Double = t.s): Double =

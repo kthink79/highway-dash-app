@@ -152,6 +152,56 @@ class CarPreviewTest {
         return img
     }
 
+    /** 화각을 지정하는 렌더(1인칭·쇼룸 미리보기용). */
+    private fun renderFov(
+        verts: FloatArray, eye: FloatArray, target: FloatArray, w: Int, h: Int, fovYDeg: Float,
+    ): Raster {
+        val img = Raster(w, h)
+        val mvp = Mat.mul(Mat.perspective(fovYDeg, w.toFloat() / h, 0.1f, 200f), Mat.lookAt(eye, target))
+        drawMesh(img, mvp, verts, eye)
+        return img
+    }
+
+    /**
+     * v0.9.3 눈으로 확인하는 미리보기 — 1인칭 보닛 시야와 차고 쇼룸 턴테이블.
+     *
+     * 1인칭은 주행과 같은 눈높이·시선(앞 62m, 1.7m 아래)으로 그린다. 화면 아래 13~15%에
+     * 보닛 윗면과 엣지가 걸리고 도로가 가려지지 않는지 본다.
+     */
+    @Test
+    fun `v093 1인칭 보닛과 차고 쇼룸을 그린다`() {
+        for ((style, color) in listOf(
+            BodyStyle.COUPE to 0xFFF43F5E.toInt(),
+            BodyStyle.SUV to 0xFF34D399.toInt(),
+        )) {
+            val spec = car(style, color)
+            val paint = PaintSpec(bodyIndex = 0, decal = com.highwaydash.app.game.Decal.DOUBLE_STRIPE)
+            val hood = VehicleBuilder.buildHood(spec, paint)
+            val eyeY = com.highwaydash.app.gl.ViewRig
+                .cockpitEyeHeightM(VehicleBuilder.hoodNoseTopM(spec)).toFloat()
+            renderFov(
+                hood.vertices,
+                floatArrayOf(0f, eyeY, 0.45f),
+                floatArrayOf(0f, eyeY - 1.7f, 62f),
+                420, 910, 64f,
+            ).writePng(File(outDir, "v093-cockpit-${style.name.lowercase()}.png"))
+        }
+
+        // 쇼룸: 가로 화각(30°)을 지키는 세로 화각, 카드와 같은 640x360.
+        val coupe = VehicleBuilder.buildPlayer(car(BodyStyle.COUPE, 0xFFF43F5E.toInt()), PaintSpec.DEFAULT)
+        val fovY = com.highwaydash.app.gl.ShowroomRig.fovYDeg(640f / 360f)
+        for (deg in listOf(-34.0, 56.0, 146.0, 236.0)) {
+            val yaw = Math.toRadians(deg)
+            val eye = com.highwaydash.app.gl.ShowroomRig.eye(yaw)
+            renderFov(
+                coupe.vertices,
+                floatArrayOf(eye[0].toFloat(), eye[1].toFloat(), eye[2].toFloat()),
+                floatArrayOf(0f, 0.6f, 0f),
+                640, 360, fovY,
+            ).writePng(File(outDir, "v093-showroom-${deg.toInt()}.png"))
+        }
+    }
+
     private fun drawMesh(img: Raster, mvp: FloatArray, verts: FloatArray, eye: FloatArray) {
         val w = img.w
         val h = img.h
