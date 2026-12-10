@@ -88,18 +88,21 @@ fun BgmPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+        }
+
+        // ---- 조작: 한 줄을 꽉 채우는 네 버퉤(높이 44dp 이상, 폭 균등)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            BgmButton("🔀", tintColor = Hd.Violet, active = player.shuffle, modifier = Modifier.weight(1f)) {
+                player.setShuffleMode(!player.shuffle)
+            }
+            BgmButton("⏮", modifier = Modifier.weight(1f)) { player.previous() }
             BgmButton(
-                label = "🔀",
-                tintColor = Hd.Violet,
-                active = player.shuffle,
-            ) { player.setShuffleMode(!player.shuffle) }
-            Spacer(Modifier.width(6.dp))
-            BgmButton("⏮") { player.previous() }
-            Spacer(Modifier.width(6.dp))
-            BgmButton(if (player.playing) "⏸" else "▶", tintColor = Hd.Cyan) { player.toggle() }
-            Spacer(Modifier.width(6.dp))
-            BgmButton("⏭") { player.next() }
+                if (player.playing) "⏸" else "▶",
+                tintColor = Hd.Cyan,
+                modifier = Modifier.weight(1f),
+            ) { player.toggle() }
+            BgmButton("⏭", modifier = Modifier.weight(1f)) { player.next() }
         }
 
         if (!compact) {
@@ -166,14 +169,15 @@ fun BgmPanel(
 @Composable
 private fun BgmButton(
     label: String,
+    modifier: Modifier = Modifier,
     tintColor: Color? = null,
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
     val tint = tintColor ?: if (active) Hd.Cyan else Hd.Text
     Box(
-        Modifier
-            .size(44.dp)
+        modifier
+            .heightIn(min = 46.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(
                 when {
