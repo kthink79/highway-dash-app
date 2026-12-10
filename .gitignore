@@ -9,3 +9,4 @@ captures/
 hs_err_pid*.log
 *.log
 tools/*.png
+__pycache__/

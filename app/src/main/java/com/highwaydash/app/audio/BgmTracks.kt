@@ -53,8 +53,9 @@ object BgmTracks {
         BgmTrack("midnight", "미드나잇 네온", "심야 도심 네온", "bgm/bgm_5_midnight_neon.mp3", 179),
 
         // ---- v0.9.4 추가 5곡
-        BgmTrack("summer_night", "여름밤 드라이브", "K-POP 걸그룹 · 밝은 고음 신스", "bgm/bgm_6_kpop_girlgroup_summer_night.mp3", 92),
-        BgmTrack("highteen", "질주 하이틴", "K-POP 팝 록 · 기타 리프", "bgm/bgm_7_kpop_highteen_drive.mp3", 96),
+        // v0.9.5: 미드템포(105/108 BPM)로 다시 부른 풀버전(3:01 / 2:41)으로 교체
+        BgmTrack("summer_night", "여름밤 드라이브", "K-POP 걸그룹 · 미드템포 105 BPM", "bgm/bgm_6_kpop_girlgroup_summer_night.mp3", 181),
+        BgmTrack("highteen", "질주 하이틴", "K-POP 팝 록 · 미드템포 108 BPM", "bgm/bgm_7_kpop_highteen_drive.mp3", 161),
         BgmTrack("cyber_neon", "사이버 네온 나이트", "신스웨이브 · 미드나잇 하이웨이", "bgm/bgm_8_cyber_neon_drive.mp3", 95),
         BgmTrack("citypop", "선셋 시티팝 크루즈", "시티팝 · 노을 해안도로", "bgm/bgm_9_citypop_sunset.mp3", 93),
         BgmTrack("eurobeat", "유로비트 터보 체이스", "유로비트 · 추격전 질주", "bgm/bgm_10_eurobeat_turbo.mp3", 97),

@@ -165,7 +165,7 @@ object VehicleBuilder {
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, 0.38f)
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.38f, sx)
                 wheel(b, sx * (hw - 0.06f), cz, 0.38f, 0.13f, CHROME)
             }
         }
@@ -220,7 +220,7 @@ object VehicleBuilder {
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, 0.52f)
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.52f, sx)
                 wheel(b, sx * (hw - 0.08f), cz, 0.52f, 0.16f, CHROME)
             }
             b.box(sx * hw * 0.60f, h * 0.28f, l2 * 0.998f, 0.40f, 0.18f, 0.06f, HEADLIGHT[0], HEADLIGHT[1], HEADLIGHT[2], GlFormat.FLAG_EMISSIVE)
@@ -270,7 +270,7 @@ object VehicleBuilder {
         b.box(0f, h * 0.18f, 0f, w * 0.76f, h * 0.10f, l * 0.94f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
         for (sx in intArrayOf(-1, 1)) {
             val frontZ = cabFront - 0.80f
-            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f)
+            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f, sx)
             wheel(b, sx * (hw - 0.07f), frontZ, 0.50f, 0.15f, CHROME)
             for (rearZ in floatArrayOf(-l2 * 0.34f, -l2 * 0.66f)) {
                 wheel(b, sx * (hw - 0.07f), rearZ, 0.50f, 0.15f, CHROME)
@@ -320,7 +320,7 @@ object VehicleBuilder {
         b.box(0f, h * 0.20f, 0f, w * 0.76f, h * 0.10f, l * 0.94f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
         for (sx in intArrayOf(-1, 1)) {
             val frontZ = cabFront - 0.85f
-            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f)
+            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f, sx)
             wheel(b, sx * (hw - 0.07f), frontZ, 0.50f, 0.15f, CHROME)
             for (rearZ in floatArrayOf(-l2 * 0.30f, -l2 * 0.58f, -l2 * 0.82f)) {
                 wheel(b, sx * (hw - 0.07f), rearZ, 0.50f, 0.15f, CHROME)
@@ -377,17 +377,15 @@ object VehicleBuilder {
             Sec(cr + span * 0.90f, hw * 0.72f, belt * 0.95f, belt * 1.14f, 2.6f),
             Sec(cf, hw * 0.58f, belt * 0.93f, belt * 1.01f, 2.4f),
         )
-        loft(b, cabin, RING, GLASS, GlFormat.FLAG_GLASS)
-
-        // ---- 지붕 판(도장색) — 유리 캐빈 위를 덮어 실제 차처럼 보이게 한다.
-        roofPanel(b, cr, cf, span, hw * cabinNarrow, roof, color)
+        greenhouse(b, cabin, RING, color, 2..3)
+        pillars(b, cabin, color, span, RING)
 
         // ---- 휀더 아치(휠 하우스 그림자) + 바퀴
         val axle = l2 * 0.62f
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, wheelR)
+                wheelArch(b, sx * (hw + 0.004f), cz, wheelR, sx)
                 wheel(b, sx * (hw - 0.055f), cz, wheelR, 0.115f, CHROME)
             }
             // 실 하단 몰딩
@@ -441,7 +439,7 @@ object VehicleBuilder {
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, 0.37f)
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.37f, sx)
                 wheel(b, sx * (hw - 0.06f), cz, 0.37f, 0.13f, CHROME)
             }
         }
@@ -499,7 +497,7 @@ object VehicleBuilder {
         // ---- 바퀴: 앞 1축 + 뒤 복륜 2축
         for (sx in intArrayOf(-1, 1)) {
             val frontZ = cabFront - 0.85f
-            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f)
+            wheelArch(b, sx * (hw + 0.004f), frontZ, 0.50f, sx)
             wheel(b, sx * (hw - 0.07f), frontZ, 0.50f, 0.15f, CHROME)
             for (rearZ in floatArrayOf(-l2 * 0.42f, -l2 * 0.70f)) {
                 wheel(b, sx * (hw - 0.07f), rearZ, 0.50f, 0.15f, CHROME)
@@ -536,7 +534,7 @@ object VehicleBuilder {
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, 0.52f)
+                wheelArch(b, sx * (hw + 0.004f), cz, 0.52f, sx)
                 wheel(b, sx * (hw - 0.08f), cz, 0.52f, 0.16f, CHROME)
             }
         }
@@ -588,7 +586,10 @@ object VehicleBuilder {
         //         픽업은 앞쪽 절반만 캐빈, F1 은 좁고 낮은 콕핏.
         val cd = cabinDims(car.body)
         val cabinFront = l2 * cd.front
-        val cabinRear = -l2 * cd.rear
+        // v0.9.5: cd.rear 는 **음수**로 정의된 "뒤쪽 끝"이다. 예전에는 `-l2 * cd.rear` 로
+        //  부호를 한 번 더 뒤집어 캐빈이 차 앞쪽으로 튀어나가고(단면 z 순서까지 뒤집혀
+        //  지붕·필러가 뜨고 뚫려 보였다 — 사용자 제보) 있었다.
+        val cabinRear = l2 * cd.rear
         val span = (cabinFront - cabinRear).coerceAtLeast(l2 * 0.12f)
         val narrow = cd.narrow
         val roofTop = h * cd.roof
@@ -603,8 +604,10 @@ object VehicleBuilder {
             Sec(cabinRear + span * (1f - 0.10f * rake), hw * 0.72f, belt * 0.94f, belt * 1.15f, 2.6f),
             Sec(cabinFront, hw * 0.58f, belt * 0.92f, belt * 1.01f, 2.4f),
         )
-        loft(b, cabin, RING, GLASS, GlFormat.FLAG_GLASS)
-        roofPanel(b, cabinRear, cabinFront, span, hw * narrow, roofTop, color)
+        greenhouse(b, cabin, RING, color, 2..3)
+        pillars(b, cabin, color, span, RING)
+
+        // (v0.9.5: 지붕 레일 장식은 지붕 곡면과 미세하게 어긋나 떠 보여 걷어냈다)
 
         // 바퀴 + 아치
         val hub = when (paint.wheels) {
@@ -631,7 +634,7 @@ object VehicleBuilder {
         for (sx in intArrayOf(-1, 1)) {
             for (sz in intArrayOf(-1, 1)) {
                 val cz = sz * axle
-                wheelArch(b, sx * (hw + 0.004f), cz, wheelR)
+                wheelArch(b, sx * (hw + 0.004f), cz, wheelR, sx)
                 // 광폭 휠은 차체 밖으로 살짝 나와 휀더를 채운다.
                 val cx = sx * (hw - 0.055f + wheelHW * 0.18f * (tireLv - 1))
                 wheel(b, cx, cz, wheelR, wheelHW, hub, spokes = spokes, caliper = caliper, face = sx)
@@ -655,7 +658,7 @@ object VehicleBuilder {
         b.box(0f, belt * 0.84f, -l2 * 0.925f, w * 0.46f, 0.035f, 0.05f, TAILLIGHT[0], TAILLIGHT[1], TAILLIGHT[2], GlFormat.FLAG_EMISSIVE)
 
         // ---- v0.9.0 차체 디테일(그래픽 퀄리티): 도어 컷라인·손잡이·사이드 몰딩·연료 캡
-        bodyDetails(b, body, hw, l2, belt, h, l, color)
+        bodyDetails(b, body, hw, l2, belt, h, l, color, roofTop)
         // ---- 앞 그릴·인테이크·램프 하우징
         frontEndDetail(b, w, h, l2, belt, hw)
         // ---- 뒤 디퓨저 핀·번호판 하우징
@@ -718,31 +721,39 @@ object VehicleBuilder {
             }
         }
         if (chassisLv >= 4) {
+            // v0.9.5: 윙 지지대를 트렁크 상면(topAt)에서 세운다 — 예전엔 허리선 기준이라 떠 보였다.
             val wingZ = -l2 * 0.90f
-            val wingY = belt * 1.02f + 0.30f
+            val base = topAt(body, wingZ)
+            val wingY = base + 0.30f
             for (sx in intArrayOf(-1, 1)) {
-                b.box(sx * hw * 0.62f, wingY - 0.16f, wingZ, 0.06f, 0.34f, 0.09f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                b.box(sx * hw * 0.62f, (base + wingY) * 0.5f + 0.02f, wingZ, 0.06f, wingY - base + 0.05f, 0.09f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
             }
             roundedSlab(b, 0f, wingY, wingZ, hw * 0.96f, 0.16f, 3.0f, 0.055f, accent, GlFormat.FLAG_CAR_PAINT)
             for (sx in intArrayOf(-1, 1)) {
                 b.box(sx * hw * 0.94f, wingY - 0.04f, wingZ, 0.035f, 0.16f, 0.30f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
             }
         }
-        // 루프 안테나(상어 지느러미) — 모든 차량 공통 디테일
-        for (sx in intArrayOf(-1, 1)) {
-            b.box(sx * hw * 0.42f, h * 0.995f, -l2 * 0.28f, 0.07f, 0.06f, 0.16f, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_CAR_PAINT)
+        // v0.9.5: 루프 안테나 — 차체 높이 h 가 아니라 **실제 지붕 높이**(roofTop) 위에 붙인다.
+        if (car.body != BodyStyle.RACER) {
+            val antZ = cabinRear + span * 0.70f
+            val antY = roofTop * 0.985f + 0.012f
+            for (sx in intArrayOf(-1, 1)) {
+                b.box(sx * hw * 0.42f, antY, antZ, 0.07f, 0.06f, 0.16f, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_CAR_PAINT)
+            }
         }
 
         // ---- v0.9.4: 차종별 전용 부품(픽업 적재함·F1 윙·클래식 크롬·슈퍼카 디퓨저·전기 GT 루프)
-        styleExtras(b, car.body, color, accent, hw, l2, l, h, belt, drop)
+        styleExtras(b, car.body, color, accent, hw, l2, l, h, belt, drop, roofTop, cabinRear, span, body)
 
         // ---- 데칼
         when (paint.decal) {
             Decal.NONE -> Unit
             Decal.DOUBLE_STRIPE -> {
+                // v0.9.5: 지붕 줄은 실제 지붕 위에, 보닛 줄은 보닛 표면 위에 붙인다.
+                val roofStripeZ = cabinRear + span * 0.42f
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * 0.17f, h * 0.998f, -l2 * 0.12f, 0.10f, 0.02f, l * 0.24f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
-                    b.box(sx * 0.17f, belt * 1.02f, l2 * 0.42f, 0.10f, 0.02f, l * 0.26f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * 0.17f, roofTop + 0.010f, roofStripeZ, 0.10f, 0.02f, span * 0.48f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * 0.17f, topAt(body, l2 * 0.42f) + 0.010f, l2 * 0.42f, 0.10f, 0.02f, l * 0.26f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
             }
             Decal.SIDE_FLAME -> {
@@ -752,15 +763,18 @@ object VehicleBuilder {
                 }
             }
             Decal.CHECKER -> {
+                // v0.9.5: 지붕 폭 안에만 그린다(예전엔 차폭 기준이라 지붕 밖으로 떠 있었다).
                 val n = 6
-                val cellW = ((w * 0.8f) / n)
+                val roofHalf = hw * narrow * 1.5f
+                val cellW = roofHalf * 2f / n
+                val cz = cabinRear + span * 0.40f
                 for (i in 0 until n) {
                     for (k in 0..1) {
                         if ((i + k) % 2 != 0) continue
                         b.box(
-                            -w * 0.4f + cellW * (i + 0.5f), h * 1.0f,
-                            -l2 * 0.16f + l * 0.12f * k,
-                            cellW, 0.02f, l * 0.11f, 0.95f, 0.95f, 0.95f, GlFormat.FLAG_CAR_PAINT,
+                            -roofHalf + cellW * (i + 0.5f), roofTop + 0.010f,
+                            cz + span * 0.11f * k,
+                            cellW, 0.02f, span * 0.10f, 0.95f, 0.95f, 0.95f, GlFormat.FLAG_CAR_PAINT,
                         )
                     }
                 }
@@ -790,42 +804,46 @@ object VehicleBuilder {
             }
             // v0.9.4: 지붕→보닛으로 흐르는 투톤 리버리
             Decal.LIVERY -> {
-                b.box(0f, h * 0.998f, -l2 * 0.10f, w * 0.92f, 0.02f, l * 0.38f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                b.box(0f, roofTop + 0.010f, cabinRear + span * 0.45f, hw * narrow * 1.55f, 0.02f, span * 0.62f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 for (sx in intArrayOf(-1, 1)) {
                     b.box(sx * (hw + 0.007f), belt * 0.52f, -l2 * 0.06f, 0.012f, 0.12f, l * 0.52f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
             }
         }
 
-        // ---- 스포일러
+        // ---- 스포일러 (v0.9.5: 지지대 밑동을 트렁크 상면(topAt)에 붙여 떠 보이지 않게 한다)
         val trunkZ = -l2 * 0.94f
+        val deck = topAt(body, trunkZ)
         when (paint.spoiler) {
             Spoiler.NONE -> Unit
             Spoiler.GT_WING -> {
+                val postTop = deck + 0.32f
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * hw * 0.55f, belt * 1.02f + 0.18f, trunkZ, 0.07f, 0.36f, 0.09f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                    b.box(sx * hw * 0.55f, (deck + postTop) * 0.5f + 0.01f, trunkZ, 0.07f, postTop - deck + 0.06f, 0.09f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
                 }
-                roundedSlab(b, 0f, belt * 1.02f + 0.38f, trunkZ, hw * 0.92f, 0.20f, 3.0f, 0.06f, accent, GlFormat.FLAG_CAR_PAINT)
+                roundedSlab(b, 0f, postTop + 0.02f, trunkZ, hw * 0.92f, 0.20f, 3.0f, 0.06f, accent, GlFormat.FLAG_CAR_PAINT)
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * hw * 0.90f, belt * 1.02f + 0.30f, trunkZ, 0.04f, 0.20f, 0.30f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * hw * 0.90f, postTop - 0.06f, trunkZ, 0.04f, 0.20f, 0.30f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
             }
             Spoiler.DUCKTAIL -> {
-                roundedSlab(b, 0f, belt * 1.06f, trunkZ, hw * 0.90f, 0.16f, 3.2f, 0.05f, accent, GlFormat.FLAG_CAR_PAINT)
+                roundedSlab(b, 0f, deck + 0.05f, trunkZ, hw * 0.90f, 0.16f, 3.2f, 0.05f, accent, GlFormat.FLAG_CAR_PAINT)
             }
             // v0.9.4: 높이 세운 스완넥 윙(곡선 대신 두 갈래 지지대로 표현)
             Spoiler.SWAN_NECK -> {
-                val wingY = belt * 1.02f + 0.52f
+                val wingY = deck + 0.50f
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * hw * 0.50f, belt * 1.02f + 0.26f, trunkZ - 0.02f, 0.06f, 0.54f, 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                    b.box(sx * hw * 0.50f, (deck + wingY) * 0.5f, trunkZ - 0.02f, 0.06f, wingY - deck + 0.05f, 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
                 }
                 roundedSlab(b, 0f, wingY, trunkZ, hw * 1.00f, 0.22f, 3.0f, 0.06f, accent, GlFormat.FLAG_CAR_PAINT)
                 b.box(0f, wingY - 0.09f, trunkZ, hw * 1.00f, 0.05f, 0.05f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
             }
-            // v0.9.4: 지붕 뒤쪽 에어로 핀(작은 세로판 세 장)
+            // v0.9.4: 지붕 뒤쪽 에어로 핀 — 지붕 끝에 세운다(예전엔 지붕 위 공중에 떠 있었다)
             Spoiler.AERO_FINS -> {
+                val finZ = cabinRear + span * 0.86f
+                val finY = roofTop * 0.96f
                 for (k in -1..1) {
-                    b.box(k * hw * 0.46f, belt * 1.32f, trunkZ + l2 * 0.18f, 0.035f, 0.26f, l * 0.16f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(k * hw * narrow * 0.80f, finY + 0.10f, finZ, 0.035f, 0.26f, span * 0.10f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
             }
         }
@@ -855,7 +873,13 @@ object VehicleBuilder {
         h: Float,
         belt: Float,
         drop: Float,
+        /** v0.9.5: 실제 지붕 높이(차체 높이 h와 다를 수 있다)와 캐빈 범위 */
+        roofTop: Float,
+        cabinRear: Float,
+        span: Float,
+        body: List<Sec>,
     ) {
+        val deck = topAt(body, -l2 * 0.94f)
         when (style) {
             BodyStyle.OFFROAD -> {
                 // 적재함: 바닥 + 좌우 벽 (캐빈 뒤 ~ 범퍼 앞)
@@ -866,11 +890,12 @@ object VehicleBuilder {
                 for (sx in intArrayOf(-1, 1)) {
                     b.box(sx * hw * 0.90f, bedY + 0.16f, (zFront + zBack) / 2f, 0.06f, 0.32f, (zFront - zBack), color[0] * 0.92f, color[1] * 0.92f, color[2] * 0.92f, GlFormat.FLAG_CAR_PAINT)
                 }
-                // 롤바 + 루프 랙
+                // v0.9.5: 롤바를 적재함 바닥(bedY)에서 세운다(예전엔 공중에 떠 있었다)
+                val barTop = bedY + 0.50f
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * hw * 0.70f, belt * 1.32f, -l2 * 0.10f, 0.07f, 0.36f, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                    b.box(sx * hw * 0.70f, (bedY + barTop) * 0.5f, -l2 * 0.10f, 0.07f, barTop - bedY, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
                 }
-                b.box(0f, belt * 1.52f, -l2 * 0.10f, hw * 1.52f, 0.06f, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                b.box(0f, barTop, -l2 * 0.10f, hw * 1.52f, 0.06f, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
                 // 범퍼 가드(불바)
                 b.box(0f, h * 0.30f - drop, l2 * 0.90f, hw * 1.86f, 0.10f, 0.10f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_MATTE)
                 for (sx in intArrayOf(-1, 1)) {
@@ -884,10 +909,12 @@ object VehicleBuilder {
                     b.box(sx * hw * 0.96f, h * 0.20f - drop, l2 * 1.00f, 0.05f, 0.24f, l * 0.14f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
                 val wingZ = -l2 * 1.00f
-                val wingY = belt * 1.26f
+                val wingY = deck + 0.52f
                 b.box(0f, wingY, wingZ, hw * 1.92f, 0.05f, l * 0.20f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                // v0.9.5: 날개 기둥을 트렁크 상면에서 세우고 앤드플레이트를 날개에 붙인다
                 for (sx in intArrayOf(-1, 1)) {
-                    b.box(sx * hw * 0.90f, wingY - 0.20f, wingZ, 0.05f, 0.40f, l * 0.10f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * hw * 0.55f, (deck + wingY) * 0.5f, wingZ + l * 0.05f, 0.05f, wingY - deck + 0.04f, 0.10f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * hw * 0.90f, wingY - 0.02f, wingZ, 0.05f, 0.34f, l * 0.20f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
                 }
                 for (sx in intArrayOf(-1, 1)) {
                     b.box(sx * hw * 0.86f, belt * 0.72f, 0f, hw * 0.42f, belt * 0.22f, l * 0.34f, color[0] * 0.94f, color[1] * 0.94f, color[2] * 0.94f, GlFormat.FLAG_CAR_PAINT)
@@ -908,12 +935,13 @@ object VehicleBuilder {
                 for (k in -2..2) {
                     b.box(k * hw * 0.30f, h * 0.055f - drop, -l2 * 0.95f, 0.03f, 0.14f, l * 0.24f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_MATTE)
                 }
-                b.box(0f, h * 0.94f, -l2 * 0.30f, 0.20f, 0.07f, 0.42f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                // v0.9.5: 루프 스쿱은 지붕 상면에 앉힌다
+                b.box(0f, roofTop * 0.995f, cabinRear + span * 0.30f, 0.20f, 0.07f, 0.42f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
             }
             BodyStyle.EV_GT -> {
-                // 파노라마 글라스 루프 + 얇은 라이트 바
-                b.box(0f, h * 0.995f, -l2 * 0.18f, hw * 1.10f, 0.02f, l * 0.30f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
-                b.box(0f, belt * 1.10f, l2 * 0.985f, hw * 1.40f, 0.035f, 0.04f, 0.75f, 0.92f, 1.0f, GlFormat.FLAG_EMISSIVE)
+                // v0.9.5: 파노라마 글라스 루프를 지붕 곡면 위에 깔고, 라이트 바는 범퍼 앞면에 붙인다
+                b.box(0f, roofTop * 0.995f, cabinRear + span * 0.52f, hw * 0.86f, 0.02f, span * 0.34f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+                b.box(0f, belt * 0.86f, l2 * 0.985f, hw * 1.40f, 0.035f, 0.04f, 0.75f, 0.92f, 1.0f, GlFormat.FLAG_EMISSIVE)
             }
             else -> Unit
         }
@@ -1212,25 +1240,120 @@ object VehicleBuilder {
     }
 
     /**
-     * 지붕 판(도장색). 캐빈 유리 곡면의 위쪽을 덮는 얕은 돔이라
-     * 가장자리가 유리 속으로 묻혀 따로 떠 보이지 않는다.
+     * v0.9.5: 유리 캐빈(그린하우스) — 지붕까지 **하나로 닫힌 곡면**.
+     *
+     * v0.9.4 까지는 유리 로프트를 그리고 그 위에 지붕 판([roofPanel])을 따로 얹었다.
+     * 지붕 판의 아랫면이 뒤쪽에서 유리 곡면보다 10cm 넘게 높아 "지붕이 차체 위에 붕 떠"
+     * 보였고(사용자 제보), 기둥·창틀 면이 없어 상부가 뚫린 것처럼 보였다. 이제 같은 곡면의
+     * 사각형마다 재질만 바꾸다 — 꼭대기 띠(지붕)와 바닥 띠(차체 속)는 도장색, 옆 띠(창문)는
+     * 유리. 곡면이 한 덩어리이므로 어느 각도에서도 지붕과 유리 사이에 틈이 생기지 않는다.
      */
-    private fun roofPanel(
+    private fun greenhouse(
         b: MeshBuilder,
-        cabinRear: Float,
-        cabinFront: Float,
-        span: Float,
-        halfW: Float,
-        roof: Float,
+        sections: List<Sec>,
+        ring: Int,
         color: FloatArray,
+        roofRows: IntRange,
+        roofSin: Float = 0.60f,
     ) {
-        val sections = listOf(
-            Sec(cabinRear + span * 0.14f, halfW * 0.62f, roof * 0.84f, roof * 0.94f, 2.6f),
-            Sec(cabinRear + span * 0.30f, halfW * 0.90f, roof * 0.84f, roof * 0.995f, 3.0f),
-            Sec(cabinRear + span * 0.52f, halfW * 0.92f, roof * 0.84f, roof * 1.005f, 3.2f),
-            Sec(cabinFront - span * 0.26f, halfW * 0.86f, roof * 0.84f, roof * 0.975f, 3.0f),
-        )
-        loft(b, sections, 14, color, GlFormat.FLAG_CAR_PAINT)
+        val n = sections.size
+        if (n < 2) return
+        val grid = Array(n) { i ->
+            val s = sections[i]
+            val yc = (s.bottom + s.top) * 0.5f
+            val hh = (s.top - s.bottom) * 0.5f
+            val e = 2f / s.round
+            Array(ring) { j ->
+                val a = 2.0 * PI * j / ring
+                floatArrayOf(
+                    s.halfWidth * signedPow(cos(a).toFloat(), e),
+                    yc + hh * signedPow(sin(a).toFloat(), e),
+                    s.z,
+                )
+            }
+        }
+        val normals = Array(n) { i -> Array(ring) { j -> loftNormal(grid, sections, i, j, ring) } }
+        for (i in 0 until n - 1) {
+            for (j in 0 until ring) {
+                val j2 = (j + 1) % ring
+                val sinMid = sin(2.0 * PI * (j + 0.5) / ring).toFloat()
+                // 바닥 띠(차체 속)는 늘 도장색. 꼭대기 띠는 **평평한 지붕 구간(roofRows)**에서만
+                // 도장색이고, 앞·뒤 창(앞유리·뒷유리) 구간에서는 유리다.
+                val paint = sinMid < -roofSin || (i in roofRows && sinMid > roofSin)
+                val col = if (paint) color else GLASS
+                val flag = if (paint) GlFormat.FLAG_CAR_PAINT else GlFormat.FLAG_GLASS
+                quadN(
+                    b,
+                    grid[i][j], grid[i][j2], grid[i + 1][j2], grid[i + 1][j],
+                    normals[i][j], normals[i][j2], normals[i + 1][j2], normals[i + 1][j],
+                    col, flag,
+                )
+            }
+        }
+        // 앞뒤 끝단 — 차체 안쪽에 묻히는 면이라 도장색으로 막아 안이 비치지 않게 한다.
+        capFan(b, grid[0], sections[0], -1f, color, GlFormat.FLAG_CAR_PAINT)
+        capFan(b, grid[n - 1], sections[n - 1], 1f, color, GlFormat.FLAG_CAR_PAINT)
+    }
+
+    /**
+     * v0.9.5: 창문 기둥(A·B·C 필러). 유리 곡면을 그대로 따라 얇은 도장색 띠를 덧대
+     * 옆에서 봐도 지붕과 차체가 기둥으로 이어져 있다.
+     */
+    private fun pillars(
+        b: MeshBuilder,
+        sections: List<Sec>,
+        color: FloatArray,
+        span: Float,
+        ring: Int,
+    ) {
+        val halfZ = (span * 0.020f).coerceIn(0.028f, 0.055f)
+        for (f in floatArrayOf(0.24f, 0.55f, 0.90f)) {
+            pillarBand(b, sections, sections.first().z + span * f, halfZ, color, ring)
+        }
+    }
+
+    /** [zc] 둘레 ±[halfZ] 구간의 옆면 띠를 표면에서 살짝 띄워 도장색으로 그린다. */
+    private fun pillarBand(
+        b: MeshBuilder,
+        sections: List<Sec>,
+        zc: Float,
+        halfZ: Float,
+        color: FloatArray,
+        ring: Int,
+    ) {
+        val a = sectionAt(sections, zc - halfZ)
+        val c = sectionAt(sections, zc + halfZ)
+        // 오른쪽(+X) 창문 띠, 왼쪽(-X) 창문 띠
+        val arcs = arrayOf(doubleArrayOf(-26.0, 48.0), doubleArrayOf(132.0, 206.0))
+        val steps = 5
+        for (arc in arcs) {
+            for (k in 0 until steps) {
+                val d0 = arc[0] + (arc[1] - arc[0]) * k / steps
+                val d1 = arc[0] + (arc[1] - arc[0]) * (k + 1) / steps
+                val p0 = ringPoint(a, d0)
+                val p1 = ringPoint(a, d1)
+                val p2 = ringPoint(c, d1)
+                val p3 = ringPoint(c, d0)
+                val mx = (p0[0] + p1[0]) * 0.5f
+                val yc = (a.bottom + a.top) * 0.5f
+                val my = (p0[1] + p1[1]) * 0.5f - yc
+                val len = sqrt(mx * mx + my * my).coerceAtLeast(1e-4f)
+                val nrm = floatArrayOf(mx / len, my / len, 0f)
+                quadN(b, p0, p1, p2, p3, nrm, nrm, nrm, nrm, color, GlFormat.FLAG_CAR_PAINT)
+            }
+        }
+    }
+
+    /** 단면 [s] 의 [deg] 각도 지점 — 표면에서 1cm 정도 바깥으로 띄운 좌표. */
+    private fun ringPoint(s: Sec, deg: Double): FloatArray {
+        val a = Math.toRadians(deg)
+        val yc = (s.bottom + s.top) * 0.5f
+        val hh = (s.top - s.bottom) * 0.5f
+        val e = 2f / s.round
+        val x = s.halfWidth * signedPow(cos(a).toFloat(), e)
+        val y = yc + hh * signedPow(sin(a).toFloat(), e)
+        val kx = if (s.halfWidth > 1e-3f) 1f + 0.010f / s.halfWidth else 1f
+        return floatArrayOf(x * kx, y + if (y > yc) 0.008f else -0.008f, s.z)
     }
 
     private fun loftNormal(
@@ -1383,7 +1506,7 @@ object VehicleBuilder {
     }
 
     /** 휠 하우스 그림자(바퀴 위 반원 아치). */
-    private fun wheelArch(b: MeshBuilder, x: Float, cz: Float, r: Float) {
+    private fun wheelArch(b: MeshBuilder, x: Float, cz: Float, r: Float, sx: Int = 1) {
         val segs = 8
         val outer = r * 1.26f
         val inner = r * 1.02f
@@ -1403,8 +1526,8 @@ object VehicleBuilder {
                 b,
                 floatArrayOf(x, y0o, z0o), floatArrayOf(x, y1o, z1o),
                 floatArrayOf(x, y1i, z1i), floatArrayOf(x, y0i, z0i),
-                floatArrayOf(1f, 0f, 0f), floatArrayOf(1f, 0f, 0f),
-                floatArrayOf(1f, 0f, 0f), floatArrayOf(1f, 0f, 0f),
+                floatArrayOf(sx.toFloat(), 0f, 0f), floatArrayOf(sx.toFloat(), 0f, 0f),
+                floatArrayOf(sx.toFloat(), 0f, 0f), floatArrayOf(sx.toFloat(), 0f, 0f),
                 floatArrayOf(0.02f, 0.022f, 0.026f), GlFormat.FLAG_RUBBER,
             )
         }
@@ -1490,17 +1613,17 @@ object VehicleBuilder {
         // 도어 숄더에서 창틀 쪽으로 뻗는 짧은 스토크
         tube(
             b,
-            floatArrayOf(sx * (hw * 0.94f), belt * 1.00f, z),
-            floatArrayOf(sx * (hw + 0.07f), belt * 1.06f, z - 0.02f),
-            0.032f, 0.025f, 6, TRIM, GlFormat.FLAG_RUBBER,
+            floatArrayOf(sx * (hw * 0.90f), belt * 0.95f, z),
+            floatArrayOf(sx * (hw + 0.005f), belt * 1.02f, z - 0.02f),
+            0.040f, 0.030f, 6, TRIM, GlFormat.FLAG_RUBBER,
         )
-        // 미러 하우징.
-        b.box(sx * (hw + 0.08f), belt * 1.06f, z - 0.01f, 0.11f, 0.09f, 0.19f, color[0], color[1], color[2], GlFormat.FLAG_CAR_PAINT)
-        b.box(sx * (hw + 0.115f), belt * 1.06f, z - 0.06f, 0.03f, 0.07f, 0.10f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+        // 미러 하우징 — 창틀 바로 밖, 도어 숄더에 붙어 보이게.
+        b.box(sx * (hw + 0.010f), belt * 1.02f, z - 0.01f, 0.10f, 0.09f, 0.19f, color[0], color[1], color[2], GlFormat.FLAG_CAR_PAINT)
+        b.box(sx * (hw + 0.048f), belt * 1.02f, z - 0.06f, 0.03f, 0.07f, 0.10f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
         // 아래쪽 크롬 몰딩 + 방향지시등 띠(플레이어 차량)
-        b.box(sx * (hw + 0.08f), belt * 1.01f, z - 0.01f, 0.09f, 0.014f, 0.16f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
+        b.box(sx * (hw + 0.010f), belt * 0.97f, z - 0.01f, 0.09f, 0.014f, 0.16f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
         if (indicator) {
-            b.box(sx * (hw + 0.135f), belt * 1.06f, z - 0.075f, 0.012f, 0.035f, 0.045f, 1.0f, 0.72f, 0.18f, GlFormat.FLAG_EMISSIVE)
+            b.box(sx * (hw + 0.062f), belt * 1.02f, z - 0.075f, 0.012f, 0.035f, 0.045f, 1.0f, 0.72f, 0.18f, GlFormat.FLAG_EMISSIVE)
         }
     }
 
@@ -1519,6 +1642,7 @@ object VehicleBuilder {
         h: Float,
         l: Float,
         color: FloatArray,
+        roofTop: Float,
     ) {
         val seam = floatArrayOf(0.035f, 0.038f, 0.045f)
         for (sx in intArrayOf(-1, 1)) {
@@ -1542,8 +1666,8 @@ object VehicleBuilder {
             val y = topAt(body, z) + 0.006f
             b.box(0f, y, z, widthAt(body, z) * 1.1f, 0.012f, 0.02f, seam[0], seam[1], seam[2], GlFormat.FLAG_MATTE)
         }
-        // 지붕 레일(도장색 얇은 띠)
-        b.box(0f, h * 1.0f, -l2 * 0.05f, hw * 0.62f, 0.012f, l * 0.20f, color[0] * 0.86f, color[1] * 0.86f, color[2] * 0.86f, GlFormat.FLAG_CAR_PAINT)
+        // (v0.9.5: 지붕 레일은 지붕 위치를 아는 buildPlayer 에서 그린다 — 픽업처럼 지붕이
+        //  차체 가운데에 없는 차종에서 공중에 떠 보이지 않게)
     }
 
     /** v0.9.0: 앞 그릴(슬랫)·하단 인테이크·안개등·램프 하우징. */
