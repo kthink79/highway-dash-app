@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.highwaydash.app.audio.BgmPlayer
+import com.highwaydash.app.audio.BgmTracks
 import com.highwaydash.app.game.TrafficLevel
 import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.ui.theme.Hd
@@ -232,7 +233,7 @@ internal fun ConditionsSheet(
 internal fun BgmSheet(player: BgmPlayer, onDismiss: () -> Unit) {
     AppBottomSheet(
         title = "드라이브 BGM",
-        sub = "5곡 · 셔플 · 주행 중에도 바꿀 수 있습니다",
+        sub = "${BgmTracks.countLabel} · 셔플 · 어디서나 켜고 끄기 · 주행 중에도 바꿀 수 있습니다",
         onDismiss = onDismiss,
     ) {
         BgmPanel(player)
@@ -268,7 +269,7 @@ internal fun HelpSheet(onDismiss: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            "하이웨이 대시 v0.9.1 · 실제 도로 경로 · OpenGL 3D 레이싱",
+            "하이웨이 대시 v0.9.4 · 실제 도로 경로 · OpenGL 3D 레이싱",
             color = Hd.Muted,
             fontSize = 11.sp,
             textAlign = TextAlign.Center,

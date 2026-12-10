@@ -584,27 +584,42 @@ object VehicleBuilder {
         val body = s.body
         loft(b, body, RING, color, GlFormat.FLAG_CAR_PAINT)
 
-        val cabinFront = l2 * if (car.body == BodyStyle.HATCH) 0.30f else 0.34f
-        val cabinRear = -l2 * if (car.body == BodyStyle.SUV) 0.80f else 0.68f
-        val span = cabinFront - cabinRear
-        val narrow = if (car.body == BodyStyle.SUV) 0.87f else 0.82f
+        // v0.9.4: 캐빈은 차체 형식별 비율([cabinDims])로 만든다 — 슈퍼카는 뒤로 밀린 낮은 캐빈,
+        //         픽업은 앞쪽 절반만 캐빈, F1 은 좁고 낮은 콕핏.
+        val cd = cabinDims(car.body)
+        val cabinFront = l2 * cd.front
+        val cabinRear = -l2 * cd.rear
+        val span = (cabinFront - cabinRear).coerceAtLeast(l2 * 0.12f)
+        val narrow = cd.narrow
+        val roofTop = h * cd.roof
+        val rake = cd.rake
         val cabin = listOf(
             Sec(cabinRear, hw * 0.56f, belt * 0.92f, belt * 1.03f, 2.4f),
-            Sec(cabinRear + span * 0.08f, hw * 0.78f, belt * 0.94f, belt * 1.20f, 2.8f),
-            Sec(cabinRear + span * 0.24f, hw * narrow, belt * 0.95f, h * 0.955f, 3.0f),
-            Sec(cabinRear + span * 0.50f, hw * narrow, belt * 0.95f, h * 0.985f, 3.2f),
-            Sec(cabinRear + span * 0.74f, hw * (narrow - 0.05f), belt * 0.95f, h * 0.94f, 3.0f),
-            Sec(cabinRear + span * 0.90f, hw * 0.72f, belt * 0.94f, belt * 1.15f, 2.6f),
+            // 뒤 기둥: rake 가 작으면 더 직립(각진 클래식·픽업)
+            Sec(cabinRear + span * 0.08f * rake, hw * 0.78f, belt * 0.94f, belt * 1.20f, 2.8f),
+            Sec(cabinRear + span * 0.24f, hw * narrow, belt * 0.95f, roofTop * 0.955f, 3.0f),
+            Sec(cabinRear + span * 0.50f, hw * narrow, belt * 0.95f, roofTop * 0.985f, 3.2f),
+            Sec(cabinRear + span * 0.74f, hw * (narrow - 0.05f), belt * 0.95f, roofTop * 0.94f, 3.0f),
+            Sec(cabinRear + span * (1f - 0.10f * rake), hw * 0.72f, belt * 0.94f, belt * 1.15f, 2.6f),
             Sec(cabinFront, hw * 0.58f, belt * 0.92f, belt * 1.01f, 2.4f),
         )
         loft(b, cabin, RING, GLASS, GlFormat.FLAG_GLASS)
-        roofPanel(b, cabinRear, cabinFront, span, hw * narrow, h, color)
+        roofPanel(b, cabinRear, cabinFront, span, hw * narrow, roofTop, color)
 
         // 바퀴 + 아치
         val hub = when (paint.wheels) {
             WheelStyle.SPORT -> floatArrayOf(0.74f, 0.77f, 0.82f)
             WheelStyle.MESH -> floatArrayOf(0.30f, 0.32f, 0.36f)
             WheelStyle.DEEP_DISH -> floatArrayOf(0.86f, 0.72f, 0.34f)
+            // v0.9.4: 터빈 — 밝은 크롬 림에 바람개비 모양 스포크
+            WheelStyle.TURBINE -> floatArrayOf(0.62f, 0.66f, 0.72f)
+        }
+        // v0.9.4: 휠 스타일별 스포크 수(터빈은 촘촘한 바람개비)
+        val spokes = when (paint.wheels) {
+            WheelStyle.SPORT -> 5
+            WheelStyle.MESH -> 9
+            WheelStyle.DEEP_DISH -> 5
+            WheelStyle.TURBINE -> 11
         }
         val axle = l2 * 0.63f
         // 튜닝 레벨이 높으면 캘리퍼가 보이고 림 스포크가 드러난다(휠/캘리퍼 디테일).
@@ -619,7 +634,7 @@ object VehicleBuilder {
                 wheelArch(b, sx * (hw + 0.004f), cz, wheelR)
                 // 광폭 휠은 차체 밖으로 살짝 나와 휀더를 채운다.
                 val cx = sx * (hw - 0.055f + wheelHW * 0.18f * (tireLv - 1))
-                wheel(b, cx, cz, wheelR, wheelHW, hub, spokes = 5, caliper = caliper, face = sx)
+                wheel(b, cx, cz, wheelR, wheelHW, hub, spokes = spokes, caliper = caliper, face = sx)
                 b.box(sx * (hw - 0.008f), h * 0.13f - drop, 0f, 0.05f, h * 0.07f, l * 0.5f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_RUBBER)
                 // 휀더 플레어(타이어 Lv.2+) — 아치 위를 감싸는 검은 몰딩
                 if (tireLv >= 2) {
@@ -718,6 +733,9 @@ object VehicleBuilder {
             b.box(sx * hw * 0.42f, h * 0.995f, -l2 * 0.28f, 0.07f, 0.06f, 0.16f, color[0] * 0.9f, color[1] * 0.9f, color[2] * 0.9f, GlFormat.FLAG_CAR_PAINT)
         }
 
+        // ---- v0.9.4: 차종별 전용 부품(픽업 적재함·F1 윙·클래식 크롬·슈퍼카 디퓨저·전기 GT 루프)
+        styleExtras(b, car.body, color, accent, hw, l2, l, h, belt, drop)
+
         // ---- 데칼
         when (paint.decal) {
             Decal.NONE -> Unit
@@ -747,6 +765,36 @@ object VehicleBuilder {
                     }
                 }
             }
+            // v0.9.4: 허리선을 따라 길게 이어지는 얇은 스트라이프(양쪽)
+            Decal.SIDE_STRIPE -> {
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * (hw + 0.006f), belt * 0.80f, 0f, 0.012f, 0.055f, l * 0.78f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                    b.box(sx * (hw + 0.006f), belt * 0.66f, 0f, 0.012f, 0.022f, l * 0.78f, 0.95f, 0.95f, 0.95f, GlFormat.FLAG_CAR_PAINT)
+                }
+            }
+            // v0.9.4: 보닛 전체를 탄소섬유 무늬 판으로(상면을 따라간다)
+            Decal.CARBON_HOOD -> {
+                var z = l2 * 0.18f
+                while (z < l2 * 0.96f) {
+                    val z2 = (z + l * 0.08f).coerceAtMost(l2 * 0.97f)
+                    val y0 = topAt(body, z) + 0.012f
+                    val y1 = topAt(body, z2) + 0.012f
+                    val localW = widthAt(body, (z + z2) * 0.5f) * 0.86f
+                    b.quad(
+                        floatArrayOf(-localW, y0, z), floatArrayOf(localW, y0, z),
+                        floatArrayOf(localW, y1, z2), floatArrayOf(-localW, y1, z2),
+                        0f, 1f, 0f, 0.075f, 0.080f, 0.090f, GlFormat.FLAG_MATTE,
+                    )
+                    z = z2
+                }
+            }
+            // v0.9.4: 지붕→보닛으로 흐르는 투톤 리버리
+            Decal.LIVERY -> {
+                b.box(0f, h * 0.998f, -l2 * 0.10f, w * 0.92f, 0.02f, l * 0.38f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * (hw + 0.007f), belt * 0.52f, -l2 * 0.06f, 0.012f, 0.12f, l * 0.52f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                }
+            }
         }
 
         // ---- 스포일러
@@ -765,10 +813,110 @@ object VehicleBuilder {
             Spoiler.DUCKTAIL -> {
                 roundedSlab(b, 0f, belt * 1.06f, trunkZ, hw * 0.90f, 0.16f, 3.2f, 0.05f, accent, GlFormat.FLAG_CAR_PAINT)
             }
+            // v0.9.4: 높이 세운 스완넥 윙(곡선 대신 두 갈래 지지대로 표현)
+            Spoiler.SWAN_NECK -> {
+                val wingY = belt * 1.02f + 0.52f
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.50f, belt * 1.02f + 0.26f, trunkZ - 0.02f, 0.06f, 0.54f, 0.10f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                }
+                roundedSlab(b, 0f, wingY, trunkZ, hw * 1.00f, 0.22f, 3.0f, 0.06f, accent, GlFormat.FLAG_CAR_PAINT)
+                b.box(0f, wingY - 0.09f, trunkZ, hw * 1.00f, 0.05f, 0.05f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+            // v0.9.4: 지붕 뒤쪽 에어로 핀(작은 세로판 세 장)
+            Spoiler.AERO_FINS -> {
+                for (k in -1..1) {
+                    b.box(k * hw * 0.46f, belt * 1.32f, trunkZ + l2 * 0.18f, 0.035f, 0.26f, l * 0.16f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                }
+            }
         }
         // 번호판
         b.box(0f, h * 0.26f, -l2 * 0.94f, 0.46f, 0.12f, 0.05f, 0.92f, 0.92f, 0.86f, GlFormat.FLAG_EMISSIVE)
         return GlMesh(b.build())
+    }
+
+    // ================================================================ v0.9.4 차종별 부품
+
+    /**
+     * 차체 형식마다 하나씩 다른 부품을 붙인다(공통 로프트 위에 얹는 상자·판).
+     *  - 오프로드: 열린 적재함 + 롤바 + 루프 랙 + 범퍼 가드
+     *  - 트랙 레이서: 앞날개·뒤 대형 윙·사이드 포드
+     *  - 클래식: 크롬 범퍼·크롬 사이드 몰딩·둥근 헤드램프 링
+     *  - 슈퍼카: 앞 스플리터·큰 리어 디퓨저·루프 스쿱
+     *  - 전기 GT: 파노라마 글라스 루프·얇은 풀폭 라이트 바
+     */
+    private fun styleExtras(
+        b: MeshBuilder,
+        style: BodyStyle,
+        color: FloatArray,
+        accent: FloatArray,
+        hw: Float,
+        l2: Float,
+        l: Float,
+        h: Float,
+        belt: Float,
+        drop: Float,
+    ) {
+        when (style) {
+            BodyStyle.OFFROAD -> {
+                // 적재함: 바닥 + 좌우 벽 (캐빈 뒤 ~ 범퍼 앞)
+                val zFront = -l2 * 0.08f
+                val zBack = -l2 * 0.94f
+                val bedY = belt * 0.98f
+                b.box(0f, bedY, (zFront + zBack) / 2f, hw * 1.72f, 0.06f, (zFront - zBack), color[0] * 0.86f, color[1] * 0.86f, color[2] * 0.86f, GlFormat.FLAG_CAR_PAINT)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.90f, bedY + 0.16f, (zFront + zBack) / 2f, 0.06f, 0.32f, (zFront - zBack), color[0] * 0.92f, color[1] * 0.92f, color[2] * 0.92f, GlFormat.FLAG_CAR_PAINT)
+                }
+                // 롤바 + 루프 랙
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.70f, belt * 1.32f, -l2 * 0.10f, 0.07f, 0.36f, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                }
+                b.box(0f, belt * 1.52f, -l2 * 0.10f, hw * 1.52f, 0.06f, 0.07f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                // 범퍼 가드(불바)
+                b.box(0f, h * 0.30f - drop, l2 * 0.90f, hw * 1.86f, 0.10f, 0.10f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_MATTE)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.52f, h * 0.26f - drop, l2 * 0.90f, 0.07f, 0.34f, 0.07f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_MATTE)
+                }
+            }
+            BodyStyle.RACER -> {
+                // 앞날개 + 뒤 대형 윙 + 사이드 포드
+                b.box(0f, h * 0.09f - drop, l2 * 1.02f, hw * 1.98f, 0.045f, l * 0.16f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.96f, h * 0.20f - drop, l2 * 1.00f, 0.05f, 0.24f, l * 0.14f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                }
+                val wingZ = -l2 * 1.00f
+                val wingY = belt * 1.26f
+                b.box(0f, wingY, wingZ, hw * 1.92f, 0.05f, l * 0.20f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.90f, wingY - 0.20f, wingZ, 0.05f, 0.40f, l * 0.10f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT)
+                }
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * hw * 0.86f, belt * 0.72f, 0f, hw * 0.42f, belt * 0.22f, l * 0.34f, color[0] * 0.94f, color[1] * 0.94f, color[2] * 0.94f, GlFormat.FLAG_CAR_PAINT)
+                }
+            }
+            BodyStyle.CLASSIC -> {
+                // 크롬 범퍼(앞·뒤) + 크롬 사이드 몰딩
+                b.box(0f, h * 0.24f - drop, l2 * 0.99f, hw * 1.80f, 0.11f, 0.12f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                b.box(0f, h * 0.24f - drop, -l2 * 0.99f, hw * 1.80f, 0.11f, 0.12f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                for (sx in intArrayOf(-1, 1)) {
+                    b.box(sx * (hw + 0.006f), belt * 0.74f, 0f, 0.012f, 0.035f, l * 0.62f, CHROME[0], CHROME[1], CHROME[2], GlFormat.FLAG_MATTE)
+                }
+            }
+            BodyStyle.SUPER -> {
+                // 앞 스플리터 + 큰 리어 디퓨저 + 루프 스쿱
+                b.box(0f, h * 0.055f - drop, l2 * 0.98f, hw * 1.90f, 0.04f, l * 0.22f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                b.box(0f, h * 0.10f - drop, -l2 * 0.96f, hw * 1.70f, 0.09f, l * 0.22f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+                for (k in -2..2) {
+                    b.box(k * hw * 0.30f, h * 0.055f - drop, -l2 * 0.95f, 0.03f, 0.14f, l * 0.24f, TRIM[0], TRIM[1], TRIM[2], GlFormat.FLAG_MATTE)
+                }
+                b.box(0f, h * 0.94f, -l2 * 0.30f, 0.20f, 0.07f, 0.42f, DARK[0], DARK[1], DARK[2], GlFormat.FLAG_RUBBER)
+            }
+            BodyStyle.EV_GT -> {
+                // 파노라마 글라스 루프 + 얇은 라이트 바
+                b.box(0f, h * 0.995f, -l2 * 0.18f, hw * 1.10f, 0.02f, l * 0.30f, GLASS[0], GLASS[1], GLASS[2], GlFormat.FLAG_GLASS)
+                b.box(0f, belt * 1.10f, l2 * 0.985f, hw * 1.40f, 0.035f, 0.04f, 0.75f, 0.92f, 1.0f, GlFormat.FLAG_EMISSIVE)
+            }
+            else -> Unit
+        }
     }
 
     // ================================================================ v0.9.3 보닛(1인칭)
@@ -852,6 +1000,33 @@ object VehicleBuilder {
                 }
             }
         }
+        // v0.9.4: 카본 후드·투톤 리버리도 보닛에 나타난다(3인칭 차체와 같은 도색)
+        if (paint.decal == Decal.CARBON_HOOD) {
+            var z = hoodRear + 0.04f
+            while (z < l2 * 0.96f) {
+                val z2 = (z + 0.24f).coerceAtMost(l2 * 0.96f)
+                val y0 = topAt(body, z) + 0.012f
+                val y1 = topAt(body, z2) + 0.012f
+                val localW = widthAt(body, (z + z2) * 0.5f) * 0.86f
+                b.quad(
+                    floatArrayOf(-localW, y0, z), floatArrayOf(localW, y0, z),
+                    floatArrayOf(localW, y1, z2), floatArrayOf(-localW, y1, z2),
+                    0f, 1f, 0f, 0.075f, 0.080f, 0.090f, GlFormat.FLAG_MATTE,
+                )
+                z = z2
+            }
+        }
+        if (paint.decal == Decal.LIVERY) {
+            for (sx in intArrayOf(-1, 1)) {
+                b.quad(
+                    floatArrayOf(sx * 0.02f, topAt(body, hoodRear) + 0.014f, hoodRear),
+                    floatArrayOf(sx * (hw * 0.80f), topAt(body, hoodRear) + 0.014f, hoodRear),
+                    floatArrayOf(sx * (hw * 0.62f), topAt(body, l2 * 0.94f) + 0.014f, l2 * 0.94f),
+                    floatArrayOf(sx * 0.02f, topAt(body, l2 * 0.94f) + 0.014f, l2 * 0.94f),
+                    sx * 0.25f, 1f, 0f, accent[0], accent[1], accent[2], GlFormat.FLAG_CAR_PAINT,
+                )
+            }
+        }
 
         // ---- 앞면: 코끝의 둥근 단면(loft cap)만으로 충분하다. 범퍼·그릴·램프 하우징은
         //      정면에서 보는 부품이라 운전석 시점에서는 보닛 위로 떠 보이기만 한다.
@@ -903,17 +1078,34 @@ object VehicleBuilder {
         val tireLv = tuning.level(TunePart.TIRES)
         val l = car.lengthM.toFloat()
         val w = car.widthM.toFloat()
+        // v0.9.4: 차종 9종. 높이·바퀴·벨트라인을 차체 형식마다 다르게 잡아
+        //          같은 로프트(loft) 기법으로도 슈퍼카·픽업·클래식·전기 GT·F1 실루엣이 나온다.
         val h = when (car.body) {
             BodyStyle.HATCH -> 1.46f
             BodyStyle.COUPE -> 1.28f
             BodyStyle.SUV -> 1.74f
             BodyStyle.MUSCLE -> 1.34f
+            BodyStyle.SUPER -> 1.18f
+            BodyStyle.OFFROAD -> 1.82f
+            BodyStyle.CLASSIC -> 1.40f
+            BodyStyle.EV_GT -> 1.32f
+            BodyStyle.RACER -> 1.20f
         }
-        val wheelR = (if (car.body == BodyStyle.SUV) 0.39f else 0.335f) * (1f + 0.008f * (tireLv - 1))
+        val baseWheel = when (car.body) {
+            BodyStyle.SUV -> 0.39f
+            BodyStyle.OFFROAD -> 0.42f
+            BodyStyle.RACER -> 0.36f
+            BodyStyle.SUPER, BodyStyle.EV_GT -> 0.345f
+            else -> 0.335f
+        }
+        val wheelR = baseWheel * (1f + 0.008f * (tireLv - 1))
         val drop = 0.013f * (tireLv - 1)
         val belt = h * when (car.body) {
             BodyStyle.SUV -> 0.56f
+            BodyStyle.OFFROAD -> 0.54f
             BodyStyle.COUPE -> 0.62f
+            BodyStyle.SUPER -> 0.60f
+            BodyStyle.RACER -> 0.58f
             else -> 0.59f
         }
         val l2 = l * 0.5f
@@ -929,8 +1121,39 @@ object VehicleBuilder {
             Sec(l2 * 0.93f, hw * 0.91f, h * 0.15f - drop, belt * 0.78f, 2.6f),
             Sec(l2, hw * 0.64f, h * 0.26f - drop, belt * 0.62f, 2.2f),
         )
-        val cabinFront = l2 * if (car.body == BodyStyle.HATCH) 0.30f else 0.34f
-        return BodyShape(l, w, h, belt, drop, l2, hw, cabinFront, wheelR, body)
+        return BodyShape(l, w, h, belt, drop, l2, hw, cabinDims(car.body).front * l2, wheelR, body)
+    }
+
+    /**
+     * v0.9.4: 차체 형식별 캐빈 비율.
+     *  - front/rear: 캐빈 앞·뒤 끝(l2 대비, rear 는 음수 = 뒤쪽)
+     *  - narrow: 지붕 폭 / 캐빈 밑폭
+     *  - roof: 지붕 높이 / 차체 높이
+     *  - rake: 앞유리 기울기(1.0 기본, 작을수록 직립)
+     */
+    private data class CabinDims(
+        val front: Float,
+        val rear: Float,
+        val narrow: Float,
+        val roof: Float,
+        val rake: Float,
+    )
+
+    private fun cabinDims(style: BodyStyle): CabinDims = when (style) {
+        BodyStyle.HATCH -> CabinDims(0.30f, -0.68f, 0.82f, 0.985f, 1.0f)
+        BodyStyle.COUPE -> CabinDims(0.34f, -0.68f, 0.82f, 0.985f, 1.0f)
+        BodyStyle.SUV -> CabinDims(0.34f, -0.80f, 0.87f, 0.985f, 1.0f)
+        BodyStyle.MUSCLE -> CabinDims(0.34f, -0.68f, 0.82f, 0.985f, 1.0f)
+        // 슈퍼카: 캐빈이 뒤로 밀리고(미드십) 지붕이 낮다
+        BodyStyle.SUPER -> CabinDims(0.24f, -0.46f, 0.74f, 0.94f, 1.18f)
+        // 픽업: 캐빈은 앞쪽 절반, 뒤는 적재함이 트여 있다
+        BodyStyle.OFFROAD -> CabinDims(0.32f, -0.04f, 0.90f, 1.00f, 0.86f)
+        // 클래식: 직립한 캐빈과 둥근 지붕
+        BodyStyle.CLASSIC -> CabinDims(0.30f, -0.62f, 0.86f, 1.00f, 0.84f)
+        // 전기 GT: 완만한 패스트백
+        BodyStyle.EV_GT -> CabinDims(0.42f, -0.72f, 0.80f, 0.97f, 1.12f)
+        // F1: 아주 낮고 좁은 콕핏, 긴 노즈
+        BodyStyle.RACER -> CabinDims(0.46f, 0.06f, 0.50f, 0.90f, 1.22f)
     }
 
     // ================================================================ 공통 부품

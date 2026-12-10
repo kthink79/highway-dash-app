@@ -62,6 +62,31 @@ class CarPreviewTest {
     }
 
     @Test
+    fun `v094 신규 5차종을 3-4 뷰로 그린다`() {
+        // v0.9.4: 슈퍼카 · 오프로드 픽업 · 빈티지 쿠페 · 전기 GT · 트랙 레이서
+        val shots = listOf(
+            Triple("v094-hyper", BodyStyle.SUPER to 0xFF7C3AED.toInt(), floatArrayOf(4.9f, 1.8f, 6.4f)),
+            Triple("v094-offroad", BodyStyle.OFFROAD to 0xFFB45309.toInt(), floatArrayOf(5.1f, 2.5f, 6.8f)),
+            Triple("v094-classic", BodyStyle.CLASSIC to 0xFF0E7490.toInt(), floatArrayOf(4.9f, 2.0f, 6.4f)),
+            Triple("v094-evgt", BodyStyle.EV_GT to 0xFF0EA5E9.toInt(), floatArrayOf(5.0f, 1.9f, 6.5f)),
+            Triple("v094-racer", BodyStyle.RACER to 0xFFDC2626.toInt(), floatArrayOf(5.4f, 1.7f, 6.6f)),
+        )
+        for ((name, spec, eye) in shots) {
+            val body = spec.first
+            val paint = PaintSpec(
+                bodyIndex = 1,
+                decal = com.highwaydash.app.game.Decal.DOUBLE_STRIPE,
+                spoiler = com.highwaydash.app.game.Spoiler.GT_WING,
+                wheels = com.highwaydash.app.game.WheelStyle.TURBINE,
+                glowIndex = 1,
+            )
+            val mesh = VehicleBuilder.buildPlayer(car(body, spec.second), paint)
+            val img = render(mesh.vertices, eye, floatArrayOf(0f, 0.75f, 0f), 760, 460)
+            img.writePng(File(outDir, "$name.png"))
+        }
+    }
+
+    @Test
     fun `게임 시점과 위에서 본 모습을 그린다`() {
         val coupe = VehicleBuilder.buildPlayer(car(BodyStyle.COUPE, 0xFFF43F5E.toInt()), PaintSpec.DEFAULT)
         render(coupe.vertices, floatArrayOf(1.4f, 4.35f, -11.5f), floatArrayOf(0f, 1.1f, 4.0f), 760, 460)

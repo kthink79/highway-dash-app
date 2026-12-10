@@ -3,6 +3,7 @@ package com.highwaydash.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.highwaydash.app.audio.BgmPlayer
 import com.highwaydash.app.ui.theme.Hd
 
 /**
@@ -26,11 +29,17 @@ import com.highwaydash.app.ui.theme.Hd
  *
  * 흩어져 있던 기록·튜닝·드라이버 진입을 손이 닿는 곳에 모으고, 어디서든 한 번에 오간다.
  * 시스템 내비게이션 바(navigationBarsPadding)에 버튼이 가리지 않도록 아래 여백을 비운다.
+ *
+ * v0.9.4: 오른쪽 끝에 **BGM 온/오프 스위치**를 붙였다. 네 탭 어디에 있든 같은 자리에서
+ * 한 번에 음악을 켜고 끈다(탭이 아니라 스위치라서 세로 구분선으로 떼어 놓았다).
+ * 길게 누르면 곡 목록(BGM 시트)이 열린다.
  */
 @Composable
 internal fun BottomBar(
     current: MainTab,
     onSelect: (MainTab) -> Unit,
+    bgm: BgmPlayer? = null,
+    onOpenBgm: (() -> Unit)? = null,
 ) {
     Column(
         Modifier
@@ -69,6 +78,21 @@ internal fun BottomBar(
                         maxLines = 1,
                     )
                 }
+            }
+            // ---- v0.9.4: 전역 BGM 스위치(어느 탭에서나 1탭)
+            if (bgm != null) {
+                Box(
+                    Modifier
+                        .padding(vertical = 12.dp, horizontal = 6.dp)
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(Hd.Stroke)
+                )
+                BgmToggleButton(
+                    player = bgm,
+                    onOpenList = onOpenBgm,
+                    modifier = Modifier.weight(0.95f),
+                )
             }
         }
     }

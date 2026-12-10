@@ -56,6 +56,8 @@ internal object HomeCta {
 internal object RaceHud {
 
     internal enum class Tone {
+        /** v0.9.4: BGM 온/오프 스위치(누르면 켜고 끈다). */
+        BGM,
         WEATHER,
         LANES,
         LANES_WIDE,
@@ -83,8 +85,14 @@ internal object RaceHud {
         ghostText: String? = null,
         ghostAhead: Boolean = false,
         assists: List<String> = emptyList(),
+        /**
+         * v0.9.4: BGM 이 켜져 있는지. null 이면 칩을 넣지 않는다(플레이어가 없는 화면).
+         * 맨 앞에 두어 날씨·차선 배지가 넘쳐도 항상 화면에 보인다.
+         */
+        bgmOn: Boolean? = null,
     ): List<Chip> {
-        val out = ArrayList<Chip>(8)
+        val out = ArrayList<Chip>(9)
+        if (bgmOn != null) out.add(Chip(if (bgmOn) "🎵 BGM" else "🔇 BGM", Tone.BGM))
         out.add(Chip("$weatherIcon $weatherLabel", Tone.WEATHER))
         out.add(
             Chip(

@@ -86,21 +86,33 @@ enum class Decal(val label: String) {
     DOUBLE_STRIPE("더블 스트라이프"),
     SIDE_FLAME("사이드 플레임"),
     CHECKER("체커"),
+
+    // ---- v0.9.4 추가
+    SIDE_STRIPE("사이드 스트라이프"),
+    CARBON_HOOD("카본 후드"),
+    LIVERY("투톤 리버리"),
 }
 
 enum class Spoiler(val label: String) {
     NONE("없음"),
     GT_WING("GT 윙"),
     DUCKTAIL("덕테일"),
+
+    // ---- v0.9.4 추가
+    SWAN_NECK("스완넥 윙"),
+    AERO_FINS("에어로 핀"),
 }
 
 enum class WheelStyle(val label: String) {
     SPORT("스포크"),
     MESH("메쉬"),
     DEEP_DISH("딥디시"),
+
+    // ---- v0.9.4 추가
+    TURBINE("터빈"),
 }
 
-/** 바디 컬러 8종. GL 렌더러와 차고·룸미러가 같은 색을 쓴다. */
+/** 바디 컬러 12종. GL 렌더러와 차고·룸미러가 같은 색을 쓴다. */
 object CarPalette {
     val bodies: List<Pair<String, Color>> = listOf(
         "미드나이트 블랙" to Color(0xFF14161C),
@@ -111,9 +123,14 @@ object CarPalette {
         "그래파이트" to Color(0xFF475569),
         "네온 라임" to Color(0xFF84CC16),
         "바이올렛 미스트" to Color(0xFF8B5CF6),
+        // v0.9.4: 펄·메탈 계열 4색 추가
+        "샴패인 골드" to Color(0xFFD4AF37),
+        "딥 포레스트" to Color(0xFF14532D),
+        "선셋 핑크" to Color(0xFFF472B6),
+        "스틸 실버" to Color(0xFF94A3B8),
     )
 
-    /** 언더글로우 네온 컬러 6종. */
+    /** 언더글로우 네온 컬러 9종(0 = 없음). */
     val glows: List<Pair<String, Color>> = listOf(
         "없음" to Color(0x00000000),
         "시안" to Color(0xFF22D3EE),
@@ -121,6 +138,10 @@ object CarPalette {
         "라임" to Color(0xFFA3E635),
         "앰버" to Color(0xFFFBBF24),
         "레드" to Color(0xFFFF3B5C),
+        // v0.9.4: 라이트 톤 3색 추가
+        "아이스 블루" to Color(0xFF60A5FA),
+        "선셋 오렌지" to Color(0xFFFB923C),
+        "퍼플 헤이즈" to Color(0xFFA78BFA),
     )
 
     fun body(index: Int): Color = bodies[index.coerceIn(0, bodies.size - 1)].second

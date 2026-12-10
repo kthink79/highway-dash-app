@@ -140,11 +140,53 @@ object CarArt3D {
         wheelR = 0.225f, wheelFront = 0.760f, wheelRear = 0.260f, glassInset = 0.026f,
     )
 
+    // ---- v0.9.4 신규 5종: 같은 3/4 시점에서도 한눈에 구분되는 실루엣
+
+    /** 슈퍼카: 아주 낮은 지붕이 뒤로 밀린 미드십 실루엣 + 긴 앞코. */
+    private val SUPER = Profile(
+        roofY = 0.25f, roofFront = 0.50f, roofRear = 0.34f, beltY = 0.48f,
+        nose = 1.00f, tail = 0.02f, bottomY = 0.77f,
+        wheelR = 0.218f, wheelFront = 0.780f, wheelRear = 0.250f, glassInset = 0.022f,
+    )
+
+    /** 오프로드 4x4/픽업: 높은 지붕과 큰 바퀴, 짧은 캐빈 뒤로 적재함이 남는다. */
+    private val OFFROAD = Profile(
+        roofY = 0.10f, roofFront = 0.58f, roofRear = 0.28f, beltY = 0.40f,
+        nose = 0.93f, tail = 0.04f, bottomY = 0.66f,
+        wheelR = 0.255f, wheelFront = 0.735f, wheelRear = 0.215f, glassInset = 0.034f,
+    )
+
+    /** 빈티지 쿠페: 둥글고 높은 캐빈, 짧은 앞코의 클래식 비율. */
+    private val CLASSIC = Profile(
+        roofY = 0.15f, roofFront = 0.52f, roofRear = 0.32f, beltY = 0.44f,
+        nose = 0.95f, tail = 0.05f, bottomY = 0.74f,
+        wheelR = 0.205f, wheelFront = 0.735f, wheelRear = 0.245f, glassInset = 0.030f,
+    )
+
+    /** 전기 GT: 완만한 패스트백 지붕과 긴 보닛, 짧은 오버행. */
+    private val EV_GT = Profile(
+        roofY = 0.20f, roofFront = 0.54f, roofRear = 0.24f, beltY = 0.45f,
+        nose = 0.98f, tail = 0.03f, bottomY = 0.76f,
+        wheelR = 0.205f, wheelFront = 0.765f, wheelRear = 0.245f, glassInset = 0.024f,
+    )
+
+    /** 트랙 레이서: 껍질만 남긴 듯 앞뒤로 길게 뻗은 낮은 차체 + 큰 바퀴. */
+    private val RACER = Profile(
+        roofY = 0.32f, roofFront = 0.60f, roofRear = 0.40f, beltY = 0.52f,
+        nose = 1.00f, tail = 0.015f, bottomY = 0.80f,
+        wheelR = 0.250f, wheelFront = 0.800f, wheelRear = 0.225f, glassInset = 0.016f,
+    )
+
     private fun profile(style: BodyStyle): Profile = when (style) {
         BodyStyle.HATCH -> HATCH
         BodyStyle.COUPE -> COUPE
         BodyStyle.SUV -> SUV
         BodyStyle.MUSCLE -> MUSCLE
+        BodyStyle.SUPER -> SUPER
+        BodyStyle.OFFROAD -> OFFROAD
+        BodyStyle.CLASSIC -> CLASSIC
+        BodyStyle.EV_GT -> EV_GT
+        BodyStyle.RACER -> RACER
     }
 
     // ------------------------------------------------------------------ 원근

@@ -1,14 +1,17 @@
 package com.highwaydash.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.highwaydash.app.audio.BgmPlayer
 import com.highwaydash.app.game.BodyStyle
 import com.highwaydash.app.game.CarSpec
 import com.highwaydash.app.game.PaintSpec
@@ -284,12 +288,22 @@ fun CarArtwork(car: CarSpec, modifier: Modifier = Modifier) {
             BodyStyle.COUPE -> w * 0.55f
             BodyStyle.SUV -> w * 0.58f
             BodyStyle.MUSCLE -> w * 0.60f
+            BodyStyle.SUPER -> w * 0.62f
+            BodyStyle.OFFROAD -> w * 0.60f
+            BodyStyle.CLASSIC -> w * 0.56f
+            BodyStyle.EV_GT -> w * 0.58f
+            BodyStyle.RACER -> w * 0.64f
         }
         val bodyH = when (car.body) {
             BodyStyle.HATCH -> h * 0.74f
             BodyStyle.COUPE -> h * 0.86f
             BodyStyle.SUV -> h * 0.88f
             BodyStyle.MUSCLE -> h * 0.84f
+            BodyStyle.SUPER -> h * 0.90f
+            BodyStyle.OFFROAD -> h * 0.88f
+            BodyStyle.CLASSIC -> h * 0.86f
+            BodyStyle.EV_GT -> h * 0.88f
+            BodyStyle.RACER -> h * 0.92f
         }
         val left = (w - bodyW) / 2f
         val top = (h - bodyH) / 2f
@@ -471,6 +485,7 @@ fun CarArtwork3D(
             WheelStyle.SPORT -> Color(0xFFB9C4D6)
             WheelStyle.MESH -> Color(0xFF8FA0BA)
             WheelStyle.DEEP_DISH -> Color(0xFFE2E8F2)
+            WheelStyle.TURBINE -> Color(0xFFC7D2E2)
         }
         for ((i, wheel) in art.wheels.withIndex()) {
             val rx = wheel.r * h * 1.06f
@@ -534,6 +549,48 @@ fun CarArtwork3D(
         }
         art.part(CarArt3D.Part.STRIPE)?.let {
             drawPath(pathOf(it.points), color = Color.White.copy(alpha = 0.78f))
+        }
+    }
+}
+
+/**
+ * v0.9.4: **전역 BGM 온/오프 스위치**.
+ *
+ * 어느 메뉴(주행·차고·드라이버·기록)에서든 같은 모양으로 보이는 한 칸짜리 스위치다.
+ *  - 한 번 누르면 켜고 끈다([BgmPlayer.toggleEnabled]) — 곡을 고르지 않아도 된다.
+ *  - 길게 누르면 곡 목록(BGM 시트)이 열린다.
+ *  - 켜짐/꺼짐·곡 이름은 플레이어 상태를 그대로 읽으므로, 곡을 바꾸거나 일시정지해도
+ *    모든 화면의 스위치가 같이 바뀐다.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BgmToggleButton(
+    player: BgmPlayer,
+    modifier: Modifier = Modifier,
+    onOpenList: (() -> Unit)? = null,
+    compact: Boolean = true,
+) {
+    val on = player.enabled
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (on) Hd.Cyan.copy(alpha = 0.14f) else Hd.Bg2)
+            .combinedClickable(
+                onClick = { player.toggleEnabled() },
+                onLongClick = onOpenList,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (on) "🎵" else "🔇", fontSize = if (compact) 20.sp else 22.sp, maxLines = 1)
+            Text(
+                if (on) "BGM 켬" else "BGM 끔",
+                color = if (on) Hd.Cyan else Hd.Muted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+            )
         }
     }
 }

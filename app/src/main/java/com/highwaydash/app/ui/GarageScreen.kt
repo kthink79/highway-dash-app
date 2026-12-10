@@ -585,44 +585,53 @@ private fun StyleSection(
     }
 
     SectionLabel("레이싱 데칼", Hd.Muted)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (d in Decal.entries) {
-            ChoiceChip(d.label, paint.decal == d) {
-                onChange(garage.withPaint(car.id, paint.copy(decal = d)))
+    // v0.9.4: 데칼 7종 — 한 줄에 3개씩 두 줄로 접는다(가로 잘림 방지)
+    Decal.entries.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            for (d in row) {
+                ChoiceChip(d.label, paint.decal == d) {
+                    onChange(garage.withPaint(car.id, paint.copy(decal = d)))
+                }
             }
         }
     }
-    SectionLabel("리어 스포일러", Hd.Muted)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (s in Spoiler.entries) {
-            ChoiceChip(s.label, paint.spoiler == s) {
-                onChange(garage.withPaint(car.id, paint.copy(spoiler = s)))
+    SectionLabel("리어 스포일러·에어로", Hd.Muted)
+    Spoiler.entries.chunked(3).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            for (s in row) {
+                ChoiceChip(s.label, paint.spoiler == s) {
+                    onChange(garage.withPaint(car.id, paint.copy(spoiler = s)))
+                }
             }
         }
     }
     SectionLabel("휠 스타일", Hd.Muted)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (w in WheelStyle.entries) {
-            ChoiceChip(w.label, paint.wheels == w) {
-                onChange(garage.withPaint(car.id, paint.copy(wheels = w)))
+    WheelStyle.entries.chunked(4).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            for (w in row) {
+                ChoiceChip(w.label, paint.wheels == w) {
+                    onChange(garage.withPaint(car.id, paint.copy(wheels = w)))
+                }
             }
         }
     }
 
-    SectionLabel("네온 언더글로우", Hd.Muted)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((i, g) in CarPalette.glows.withIndex()) {
-            val on = paint.glowIndex == i
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(if (i == 0) Hd.Surface2 else g.second)
-                    .border(if (on) 3.dp else 1.dp, if (on) Hd.Text else Hd.Stroke, CircleShape)
-                    .clickable { onChange(garage.withPaint(car.id, paint.copy(glowIndex = i))) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (i == 0) Text("✕", color = Hd.Muted, fontSize = 12.sp)
+    SectionLabel("네온 언더글로우·라이트 톤", Hd.Muted)
+    CarPalette.glows.withIndex().chunked(5).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            for ((i, g) in row) {
+                val on = paint.glowIndex == i
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (i == 0) Hd.Surface2 else g.second)
+                        .border(if (on) 3.dp else 1.dp, if (on) Hd.Text else Hd.Stroke, CircleShape)
+                        .clickable { onChange(garage.withPaint(car.id, paint.copy(glowIndex = i))) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (i == 0) Text("✕", color = Hd.Muted, fontSize = 12.sp)
+                }
             }
         }
     }

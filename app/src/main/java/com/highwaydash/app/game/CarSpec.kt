@@ -2,7 +2,13 @@ package com.highwaydash.app.game
 
 import androidx.compose.ui.graphics.Color
 
-enum class BodyStyle { HATCH, COUPE, SUV, MUSCLE }
+/**
+ * 차체 형식. 3D 메시([VehicleBuilder])·차고 썸네일([CarArt3D])·2D 폴백 렌더러가 모두
+ * 이 값으로 실루엣을 고른다.
+ *
+ * v0.9.4: 슈퍼카 · 오프로드 4x4/픽업 · 빈티지 쿠페 · 전기 GT · 트랙 레이서를 더해 9종.
+ */
+enum class BodyStyle { HATCH, COUPE, SUV, MUSCLE, SUPER, OFFROAD, CLASSIC, EV_GT, RACER }
 
 /** 차량 한 대의 성능·외형. */
 data class CarSpec(
@@ -77,6 +83,86 @@ object Garage {
             durability = 1.02,
             bodyColor = Color(0xFFF59E0B),
             accentColor = Color(0xFFB45309),
+        ),
+
+        // ================================================================
+        // v0.9.4: 차종 5종 추가 — 슈퍼카 · 오프로드 픽업 · 빈티지 쿠페 · 전기 GT · 트랙 레이서
+        // (차고에서 바로 고를 수 있다. 성능·무게·조향이 서로 다른 결을 낸다)
+        // ================================================================
+        CarSpec(
+            id = "hyper",
+            name = "하이퍼 GT",
+            tagline = "미드십 슈퍼카 · 폭발적 가속, 낮은 차체",
+            body = BodyStyle.SUPER,
+            topSpeedKmh = 356,
+            accel = 10.4,
+            handling = 0.94,
+            durability = 0.74,
+            bodyColor = Color(0xFF7C3AED),
+            accentColor = Color(0xFFA78BFA),
+            lengthM = 4.7,
+            widthM = 2.02,
+            nitroBoost = 1.08,
+        ),
+        CarSpec(
+            id = "offroad",
+            name = "오프로드 4x4",
+            tagline = "픽업 트럭 · 큰 바퀴, 눈·비에 강함",
+            body = BodyStyle.OFFROAD,
+            topSpeedKmh = 238,
+            accel = 7.6,
+            handling = 0.90,
+            durability = 1.38,
+            bodyColor = Color(0xFFB45309),
+            accentColor = Color(0xFFFBBF24),
+            lengthM = 5.4,
+            widthM = 2.06,
+            grip = 1.12,
+        ),
+        CarSpec(
+            id = "classic",
+            name = "빈티지 쿠페",
+            tagline = "클래식 머슬 · 묵직한 직선, 부드러운 조향",
+            body = BodyStyle.CLASSIC,
+            topSpeedKmh = 292,
+            accel = 8.4,
+            handling = 0.96,
+            durability = 0.98,
+            bodyColor = Color(0xFF0E7490),
+            accentColor = Color(0xFFE2E8F0),
+            lengthM = 4.9,
+            widthM = 1.94,
+            grip = 0.98,
+        ),
+        CarSpec(
+            id = "evgt",
+            name = "일렉트릭 GT",
+            tagline = "전기 세단 GT · 조용하고 정밀한 코너링",
+            body = BodyStyle.EV_GT,
+            topSpeedKmh = 328,
+            accel = 9.8,
+            handling = 1.06,
+            durability = 0.96,
+            bodyColor = Color(0xFF0EA5E9),
+            accentColor = Color(0xFFA5F3FC),
+            lengthM = 5.0,
+            widthM = 1.96,
+            nitroDrain = 0.88,
+        ),
+        CarSpec(
+            id = "racer",
+            name = "트랙 레이서",
+            tagline = "F1 스타일 · 최고속·조향, 내구도는 종이",
+            body = BodyStyle.RACER,
+            topSpeedKmh = 372,
+            accel = 11.6,
+            handling = 1.14,
+            durability = 0.60,
+            bodyColor = Color(0xFFDC2626),
+            accentColor = Color(0xFFFDE047),
+            lengthM = 5.2,
+            widthM = 1.98,
+            grip = 1.10,
         ),
     )
 

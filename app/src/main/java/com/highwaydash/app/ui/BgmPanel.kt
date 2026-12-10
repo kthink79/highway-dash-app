@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,8 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,10 +31,13 @@ import com.highwaydash.app.audio.BgmTracks
 import com.highwaydash.app.ui.theme.Hd
 
 /**
- * v0.9.1: 드라이브 BGM 플레이어 UI.
+ * 드라이브 BGM 플레이어 UI.
  *
- * 준비 화면(=홈의 🎵 시트)에서는 곡 목록까지, 주행 중 일시정지 메뉴에서는 [compact] 로
+ * v0.9.1: 준비 화면(=홈의 🎵 시트)에서는 곡 목록까지, 주행 중 일시정지 메뉴에서는 [compact] 로
  * 재생·이전·다음·셔플만 보여 준다. 버튼은 44dp 이상으로 키워 손가락으로 정확히 누른다.
+ *
+ * v0.9.4: 10곡으로 늘어 곡 목록을 **두 줄 카드**로 바꿔 모든 곡이 스크롤 없이 보이게 했고,
+ * 맨 위에 온/오프 스위치를 두어 시트 안에서도 한 번에 끌 수 있다.
  */
 @Composable
 fun BgmPanel(
@@ -48,14 +49,27 @@ fun BgmPanel(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(if (compact) Hd.Surface2 else Hd.Surface2)
+            .background(Hd.Surface2)
             .border(1.dp, Hd.Stroke, RoundedCornerShape(18.dp))
             .padding(14.dp),
     ) {
+        // ---- 온/오프 스위치 + 지금 곡
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (player.enabled) Hd.Cyan.copy(alpha = 0.22f) else Hd.Surface)
+                    .border(1.5.dp, if (player.enabled) Hd.Cyan else Hd.Stroke, CircleShape)
+                    .clickable { player.toggleEnabled() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (player.enabled) "🎵" else "🔇", fontSize = 20.sp)
+            }
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "🎵 ${player.track.title}",
+                    player.track.title,
                     color = Hd.Text,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Black,
@@ -63,8 +77,12 @@ fun BgmPanel(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${player.track.icon} ${player.track.mood} · ${if (player.playing) "재생 중" else "멈춤"}",
-                    color = if (player.playing) Hd.Cyan else Hd.Muted,
+                    if (player.enabled) {
+                        "${player.track.icon} ${player.track.mood} · 재생 중"
+                    } else {
+                        "BGM 꺼짐 · 위 버튼으로 켜기"
+                    },
+                    color = if (player.enabled) Hd.Cyan else Hd.Muted,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -86,39 +104,59 @@ fun BgmPanel(
 
         if (!compact) {
             Spacer(Modifier.height(12.dp))
-            Text("곡 선택", color = Hd.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("곡 선택", color = Hd.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${BgmTracks.countLabel} · 길게 눌러도 켜고 끕니다",
+                    color = Hd.Muted.copy(alpha = 0.75f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
             Spacer(Modifier.height(6.dp))
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 1.dp),
-            ) {
-                items(BgmTracks.list) { t ->
-                    val index = BgmTracks.list.indexOf(t)
-                    val current = index == player.currentIndex
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (current) Hd.Cyan.copy(alpha = 0.18f) else Hd.Surface)
-                            .border(1.dp, if (current) Hd.Cyan else Hd.Stroke, RoundedCornerShape(12.dp))
-                            .clickable { player.select(index) }
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(t.icon, fontSize = 13.sp)
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            t.title,
-                            color = if (current) Hd.Cyan else Hd.Text,
-                            fontSize = 12.sp,
-                            fontWeight = if (current) FontWeight.Black else FontWeight.Bold,
-                            maxLines = 1,
-                        )
+            // v0.9.4: 10곡이 한눈에 — 두 칸씩 줄을 맞춘 카드
+            for (row in BgmTracks.list.indices.chunked(2)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (index in row) {
+                        val t = BgmTracks.list[index]
+                        val current = index == player.currentIndex
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (current) Hd.Cyan.copy(alpha = 0.18f) else Hd.Surface)
+                                .border(1.dp, if (current) Hd.Cyan else Hd.Stroke, RoundedCornerShape(12.dp))
+                                .clickable { player.select(index) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(t.icon, fontSize = 13.sp)
+                            Spacer(Modifier.width(5.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.title,
+                                    color = if (current) Hd.Cyan else Hd.Text,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (current) FontWeight.Black else FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (t.lengthLabel.isNotEmpty()) {
+                                    Text(t.lengthLabel, color = Hd.Muted, fontSize = 9.sp)
+                                }
+                            }
+                        }
                     }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
             if (player.error != null) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(player.error ?: "", color = Hd.Amber, fontSize = 11.sp)
             }
         }

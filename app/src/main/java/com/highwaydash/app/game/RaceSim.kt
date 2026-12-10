@@ -448,8 +448,17 @@ class RaceSim(
     /** 현재 위치의 주행 가능 반폭(m). 차선이 넓어지면 같이 넓어진다. */
     val playableHalfWidth: Double get() = playableHalfWidthAt(s)
 
+    /**
+     * v0.9.4: 주행 가능 반폭 = **화면에 그려진 가드레일** 위치 − 차체 반폭 − 여유.
+     *
+     * 예전에는 도로 끝(반폭) 안쪽 0.25m 에서 멈춰, 스크린샷처럼 차가 왼쪽 흰 실선 부근에
+     * 있는데도 `가드레일 충돌` 이 떴다(갓길 1.05m + 여유가 통째로 버려져 있었다).
+     * 이제 갓길까지 주행 폭에 넣고, 그리기([SceneBuilder.buildGuardrails])와 같은
+     * [Track.GUARDRAIL_OFFSET_M] 을 쓴다.
+     */
     fun playableHalfWidthAt(atS: Double): Double =
-        track.halfWidthAt(atS) - car.widthM / 2.0 - 0.25
+        track.halfWidthAt(atS) + Track.GUARDRAIL_OFFSET_M -
+            car.widthM / 2.0 - Track.GUARDRAIL_CLEARANCE_M
 
     val totalTime: Double get() = (if (finishTime.isNaN()) elapsed else finishTime) + penaltySeconds
 

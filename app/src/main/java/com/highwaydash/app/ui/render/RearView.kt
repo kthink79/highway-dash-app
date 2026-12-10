@@ -13,7 +13,6 @@ import com.highwaydash.app.game.NavProjection
 import com.highwaydash.app.game.PaintSpec
 import com.highwaydash.app.game.RaceSim
 import com.highwaydash.app.game.TrafficKind
-import com.highwaydash.app.game.WeatherType
 import com.highwaydash.app.route.SceneryHash
 import kotlin.math.max
 
@@ -22,43 +21,70 @@ import kotlin.math.max
  *
  * 카메라를 내 차 뒤쪽(플레이어 위치)에 두고 뒤쪽 도로를 투영한다. 실제 룸미러처럼
  * 후방 차량의 차체·후미등이 보이고, 가까이 따라붙는 차가 있으면 경고등이 켜진다.
+ *
+ * v0.9.4: 하늘·안개·노면 색을 상수에서 [MirrorLighting] 으로 옮겼다. 이제 메인 3D 뷰와
+ * 같은 날씨·시간대 조명을 쓰므로, 눈 내리는 밤에는 거울에도 어두운 하늘·달·눈발이 보인다
+ * (예전에는 메인 화면이 밤이어도 거울만 한낮 하늘이었다).
  */
 internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint: PaintSpec? = null) {
     hudTick // 매 틱 다시 그린다
     val w = size.width
     val h = size.height
     if (w < 10f || h < 10f) return
-    val roadWidth = sim.track.width
-    val cam = RaceCamera(w, h, roadWidth)
+    // v0.9.4: 룸미러도 메인 뷰와 같은 날씨·야간·헤드라이트 상태를 쓴다.
+    val light = MirrorLighting.of(sim.weatherNow, sim.nightNow, sim.headlightsOn)
+    val cam = RaceCamera(w, h, sim.track.width)
     val radius = CornerRadius(h * 0.22f, h * 0.22f)
 
     // ---- 거울 틀
     drawRoundRect(Color(0xFF0B0F16), Offset(0f, 0f), Size(w, h), radius)
     clipRect(2f, 2f, w - 2f, h - 2f) {
-        // 하늘
+        // ---- 하늘 (날씨·시간대 반영)
         drawRect(
             brush = Brush.verticalGradient(
-                listOf(Color(0xFF7E93AB), Color(0xFFC3D2E0)),
+                listOf(light.skyTop, light.skyBottom),
                 startY = 0f,
                 endY = cam.horizon + 6f,
             ),
             topLeft = Offset(0f, 0f),
             size = Size(w, cam.horizon + 6f),
         )
-        // 지평선 너머 흐림
+        // ---- 별 (맑은 밤·강풍 밤)
+        if (light.starAlpha > 0.02f) {
+            for (i in 0 until 26) {
+                val u = SceneryHash.unit(i, 611).toFloat()
+                val v = SceneryHash.unit(i, 612).toFloat()
+                val y = v * (cam.horizon * 0.92f)
+                if (y < 0f) continue
+                drawCircle(
+                    Color.White.copy(alpha = light.starAlpha * (0.25f + 0.55f * u)),
+                    radius = 0.5f + 0.7f * u,
+                    center = Offset(u * w, y),
+                )
+            }
+        }
+        // ---- 해/달 원판 (메인 3D 뷰와 같은 화면 위치)
+        if (cam.horizon > h * 0.08f) {
+            val dx = light.discX * w
+            val dy = (light.discY * h).coerceIn(0f, cam.horizon * 0.75f)
+            val r = max(3.5f, h * 0.10f)
+            drawCircle(light.disc.copy(alpha = 0.16f), r * 2.4f, Offset(dx, dy))
+            drawCircle(light.disc.copy(alpha = 0.70f), r, Offset(dx, dy))
+        }
+        // 지평선 너머 흐림(안개)
         drawRect(
             brush = Brush.verticalGradient(
-                listOf(Color(0xFFB9C6D4).copy(alpha = 0.55f), Color(0xFF97A6B6).copy(alpha = 0f)),
+                listOf(light.haze.copy(alpha = 0.55f), light.haze.copy(alpha = 0f)),
                 startY = cam.horizon - 4f,
                 endY = cam.horizon + h * 0.18f,
             ),
             topLeft = Offset(0f, cam.horizon - 4f),
             size = Size(w, h * 0.18f),
         )
-        // 지면
+        // ---- 지면 (눈이면 설경, 비면 젖은 흙)
         drawRect(
             brush = Brush.verticalGradient(
-                listOf(Color(0xFF3F4C3E), Color(0xFF28332A)),
+                listOf(light.groundFar, light.groundNear),
                 startY = cam.horizon,
                 endY = h,
             ),
@@ -67,7 +93,7 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
         )
 
         // ---- 뒤쪽 도로 표본 (플레이어 뒤 -> 카메라 앞)
-        val half = roadWidth / 2.0
+        val half = sim.track.halfWidthAt(sim.s)
         val base = sim.track.poseAt(sim.s)
         val fx = kotlin.math.sin(base.heading)
         val fy = kotlin.math.cos(base.heading)
@@ -96,8 +122,31 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
             quad(shoulder, cam, a, b, -(half + 1.1), half + 1.1)
             quad(road, cam, a, b, -half, half)
         }
-        drawPath(shoulder, Color(0xFF4A5563))
-        drawPath(road, Color(0xFF3B414B))
+        // 갓길 → 노면 순서로 덮는다(노면이 갓길 위에 온다).
+        drawPath(shoulder, light.shoulder)
+        drawPath(road, light.road)
+        // 멀리 있는 노면은 안개에 잠긴다(거리 톤)
+        drawRect(
+            brush = Brush.verticalGradient(
+                listOf(light.roadFar.copy(alpha = 0.85f), light.roadFar.copy(alpha = 0f)),
+                startY = cam.horizon,
+                endY = cam.horizon + h * 0.30f,
+            ),
+            topLeft = Offset(0f, cam.horizon),
+            size = Size(w, h * 0.30f),
+        )
+        // 눈이 쌓인 노면
+        if (light.snowCover > 0.01f) {
+            drawPath(road, Color(0xFFE8EFF8).copy(alpha = 0.10f * light.snowCover))
+            drawPath(shoulder, Color(0xFFF2F6FC).copy(alpha = 0.16f * light.snowCover))
+        }
+        // 젖은 노면 반사
+        if (light.wetSheen > 0.01f) {
+            drawPath(
+                road,
+                light.skyBottom.copy(alpha = 0.10f * light.wetSheen),
+            )
+        }
         // 차선 점선
         val lanePath = Path()
         for (lane in 1 until sim.track.lanes) {
@@ -111,7 +160,7 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
                 quad(lanePath, cam, a, b, off - 0.08, off + 0.08)
             }
         }
-        drawPath(lanePath, Color(0xFFDDE5EE).copy(alpha = 0.75f))
+        drawPath(lanePath, light.line.copy(alpha = 0.75f))
 
         // ---- 뒤쪽 차량(먼 것부터)
         val behind = sim.traffic.filter { it.s < sim.s - 1.0 && it.s > sim.s - 320.0 }
@@ -188,9 +237,10 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
             CornerRadius(w * 0.05f, w * 0.05f),
         )
         drawRect(Color(0xFF131B24), Offset(w * 0.16f, ownTop), Size(w * 0.68f, h * 0.02f))
-        // 비 오면 유리에 물기, 눈이면 서리
-        when (sim.weather) {
-            WeatherType.RAIN -> {
+
+        // ---- 날씨 효과(비 물방울 · 눈발)
+        when (light.precipitation) {
+            1 -> {
                 for (i in 0 until 14) {
                     val u = SceneryHash.unit(i, 921)
                     val v = SceneryHash.unit(i, 922)
@@ -201,12 +251,12 @@ internal fun DrawScope.drawRearView(sim: RaceSim, t: Double, hudTick: Int, paint
                     )
                 }
             }
-            WeatherType.SNOW -> {
+            2 -> {
                 drawRect(Color(0xFFE9F1FA).copy(alpha = 0.10f), size = size)
-                for (i in 0 until 8) {
+                for (i in 0 until 10) {
                     val u = SceneryHash.unit(i, 931)
                     drawCircle(
-                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.22f),
                         3f + 5f * u.toFloat(),
                         Offset((u * w).toFloat(), (SceneryHash.unit(i, 932) * h).toFloat()),
                     )

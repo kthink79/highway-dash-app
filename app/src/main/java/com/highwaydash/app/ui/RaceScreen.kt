@@ -435,6 +435,8 @@ fun RaceScreen(
                 },
                 ghostAhead = (ghostDelta ?: 0.0) <= 0.0,
                 assists = activeAssistBadges(sim).map { it.first },
+                // v0.9.4: 주행 중에도 HUD 한 줄에서 1탭으로 BGM 온/오프
+                bgmOn = bgm?.enabled,
             )
             Row(
                 Modifier
@@ -446,10 +448,10 @@ fun RaceScreen(
                 for (chip in chips) {
                     HudChip(
                         chip = chip,
-                        onClick = if (chip.tone == RaceHud.Tone.NIGHT) {
-                            { sim.toggleHeadlights() }
-                        } else {
-                            null
+                        onClick = when (chip.tone) {
+                            RaceHud.Tone.NIGHT -> { { sim.toggleHeadlights() } }
+                            RaceHud.Tone.BGM -> bgm?.let { p -> { p.toggleEnabled() } }
+                            else -> null
                         },
                     )
                 }
@@ -911,6 +913,8 @@ private fun MiniGauge(label: String, value: Float, color: Color) {
 @Composable
 private fun HudChip(chip: RaceHud.Chip, onClick: (() -> Unit)? = null) {
     val tint = when (chip.tone) {
+        // v0.9.4: BGM 스위치 — 켜짐이면 시안, 꺼짐이면 회색
+        RaceHud.Tone.BGM -> if (chip.text.startsWith("🎵")) Hd.Cyan else Hd.Muted
         RaceHud.Tone.WEATHER -> Hd.Cyan
         RaceHud.Tone.LANES -> Hd.Muted
         RaceHud.Tone.LANES_WIDE -> Hd.Green

@@ -199,12 +199,13 @@ class DriverGarageTest {
 
     @Test
     fun `외관 꾸미기 값이 검증되고 GL 렌더러용 색으로 변환된다`() {
-        assertEquals(8, CarPalette.bodies.size)
-        assertEquals(6, CarPalette.glows.size)
+        // v0.9.4: 바디 12색 · 언더글로우/라이트 톤 9종으로 확장
+        assertEquals(12, CarPalette.bodies.size)
+        assertEquals(9, CarPalette.glows.size)
         val risky = PaintSpec(bodyIndex = 99, glowIndex = -3, plate = "  |AB 1234567890|  ")
         val safe = risky.normalized()
-        assertTrue("바디 인덱스 보정", safe.bodyIndex in 0..7)
-        assertTrue("글로우 인덱스 보정", safe.glowIndex in 0..5)
+        assertTrue("바디 인덱스 보정", safe.bodyIndex in 0..11)
+        assertTrue("글로우 인덱스 보정", safe.glowIndex in 0..8)
         assertTrue("번호판 길이 ${safe.plate}", safe.plate.length <= 8)
         assertFalse("구분자 제거", safe.plate.contains('|'))
         assertEquals("빈 번호판 기본값", PlateRules.DEFAULT, PlateRules.sanitize("   "))

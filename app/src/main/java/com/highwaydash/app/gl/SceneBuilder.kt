@@ -441,8 +441,8 @@ object SceneBuilder {
         var s = 0.0
         while (s < len) {
             val s2 = (s + 4.0).coerceAtMost(len)
-            val half1 = track.halfWidthAt(s) + 1.15
-            val half2 = track.halfWidthAt(s2) + 1.15
+            val half1 = track.halfWidthAt(s) + Track.GUARDRAIL_OFFSET_M
+            val half2 = track.halfWidthAt(s2) + Track.GUARDRAIL_OFFSET_M
             for (side in intArrayOf(-1, 1)) {
                 // 빔(위아래 두 줄)
                 addRailBeam(track, b, s, s2, side * half1, side * half2, 0.82f, 0.66f)
@@ -453,7 +453,7 @@ object SceneBuilder {
         // 기둥
         var ps = 0.0
         while (ps < len) {
-            val half = track.halfWidthAt(ps) + 1.15
+            val half = track.halfWidthAt(ps) + Track.GUARDRAIL_OFFSET_M
             for (side in intArrayOf(-1, 1)) {
                 val p = world(track, ps, side * half, 0.32f)
                 b.box(p[0], p[1], p[2], 0.12f, 0.64f, 0.12f, RAIL[0], RAIL[1], RAIL[2])
@@ -491,7 +491,7 @@ object SceneBuilder {
     private fun buildRailReflectors(track: Track, b: MeshBuilder) {
         var s = 24.0
         while (s < track.length) {
-            val half = track.halfWidthAt(s) + 1.15
+            val half = track.halfWidthAt(s) + Track.GUARDRAIL_OFFSET_M
             val f = forward(track, s)
             for (side in intArrayOf(-1, 1)) {
                 val c = world(track, s, side * half, 0.74f)

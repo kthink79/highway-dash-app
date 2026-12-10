@@ -100,6 +100,8 @@ fun HighwayDashApp() {
     DisposableEffect(Unit) {
         onDispose { bgm.release() }
     }
+    // v0.9.4: 지난번에 켜 둔 상태였으면 앱을 열자마자 이어서 튼다(끄고 나갔으면 꺼진 채).
+    LaunchedEffect(Unit) { bgm.restore() }
 
     var screen by remember { mutableStateOf(Screen.HOME) }
     var from by remember { mutableStateOf(PresetPlaces.byName("강남역") ?: PresetPlaces.list[0]) }
@@ -194,6 +196,8 @@ fun HighwayDashApp() {
                 racePauseSignal++
             }
             if (event == Lifecycle.Event.ON_STOP) bgm.pause()
+            // v0.9.4: 돌아오면(사용자가 끈 게 아니면) BGM 을 이어서 튼다.
+            if (event == Lifecycle.Event.ON_RESUME) bgm.resumeIfEnabled()
             if (event == Lifecycle.Event.ON_RESUME) refreshDaily()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -425,9 +429,14 @@ fun HighwayDashApp() {
                 }
             }
 
-            // ---- 하단 탭 (주행·결과 화면에서는 감춘다)
+            // ---- 하단 탭 (주행·결과 화면에서는 감춘다) + 오른쪽 BGM 스위치
             if (currentTab != null) {
-                BottomBar(current = currentTab, onSelect = { screen = MainTab.screenOf(it) })
+                BottomBar(
+                    current = currentTab,
+                    onSelect = { screen = MainTab.screenOf(it) },
+                    bgm = bgm,
+                    onOpenBgm = { sheet = AppSheet.BGM },
+                )
             }
         }
 

@@ -12,22 +12,32 @@ import androidx.compose.runtime.setValue
 import java.util.Random
 
 /**
- * v0.7.0: 앱에 탑재된 5곡 BGM 플레이어.
+ * 앱에 탑재된 10곡 BGM 플레이어.
  *
  * - 곡을 직접 고르거나 셔플로 이어 들을 수 있다.
  * - 한 곡이 끝나면 자동으로 다음 곡(셔플이면 섞인 순서)으로 넘어간다.
- * - 화면이 사라지거나 앱이 백그라운드로 가면 [pause] 로 멈춘다([release] 는 앱 종료 시).
+ * - **온/오프는 어느 화면에서든 1탭**([toggleEnabled]). 그 상태와 마지막 곡·셔플은
+ *   [BgmSettings] 로 저장되어 메뉴를 옮기거나 앱을 다시 켜도 그대로다(v0.9.4).
+ * - [pause] 는 백그라운드 전환처럼 잠깐 멈추는 것이고, 사용자가 끈 것([setOn])과 다르다.
+ *   잠깐 멈춘 경우 [resumeIfEnabled] 로 이어서 튼다.
  *
  * 실제 재생은 [MediaPlayer] 가 하고, 이 클래스는 Compose 가 구독하는 상태
- * ([currentIndex], [playing], [shuffle])를 들고 있다.
+ * ([currentIndex], [playing], [shuffle], [enabled])를 들고 있다.
  */
 class BgmPlayer(private val context: Context) {
 
-    var currentIndex by mutableStateOf(0)
+    /** v0.9.4: 저장된 설정(켜짐/곡/셔플). 앱을 다시 켜면 여기서 복원한다. */
+    private var settings: BgmSettings = BgmStore(context).load()
+
+    var currentIndex by mutableStateOf(settings.trackIndex)
         private set
     var playing by mutableStateOf(false)
         private set
-    var shuffle by mutableStateOf(false)
+    var shuffle by mutableStateOf(settings.shuffle)
+        private set
+
+    /** 사용자가 BGM 을 켜 두었는지. 끄면 앱을 다시 켜도 꺼진 채로 시작한다. */
+    var enabled by mutableStateOf(settings.enabled)
         private set
 
     /** 셔플 큐(현재 곡부터 이어질 순서). 셔플을 끄면 비운다. */
@@ -44,12 +54,50 @@ class BgmPlayer(private val context: Context) {
     /** 마지막 오류(재생 실패 시 화면에서 안내). 정상이면 null. */
     val error: String? get() = lastError
 
+    /** 버튼에 쓰는 짧은 문구 — 어느 메뉴에서나 같은 규칙. */
+    val onOffLabel: String get() = if (enabled && playing) "BGM 켬" else "BGM 끔"
+
+    // ------------------------------------------------------------------ 켜기/끄기
+
+    /**
+     * v0.9.4: BGM 온/오프(전역). 메뉴·차고·기록·주행 HUD 어디서 눌러도 이 함수를 쓴다.
+     * 상태는 즉시 저장되어 화면을 옮기거나 앱을 새로 켜도 유지된다.
+     */
+    fun setOn(on: Boolean) {
+        enabled = on
+        save()
+        if (on) {
+            play(currentIndex, markEnabled = false)
+        } else {
+            pause()
+        }
+    }
+
+    /** 온/오프 1탭 토글. */
+    fun toggleEnabled() {
+        setOn(!enabled)
+    }
+
+    /** 앱이 시작될 때 한 번 — 켜 둔 상태였으면 이어서 재생한다. */
+    fun restore() {
+        if (enabled) play(currentIndex, markEnabled = false)
+    }
+
+    /** 백그라운드에서 돌아왔을 때 — 사용자가 끈 게 아니면 이어서 튼다. */
+    fun resumeIfEnabled() {
+        if (enabled && !playing) play(currentIndex, markEnabled = false)
+    }
+
     // ------------------------------------------------------------------ 재생
 
-    /** [index] 곡(없으면 현재 곡)을 처음부터 재생한다. */
-    fun play(index: Int? = null) {
+    /** [index] 곡(없으면 현재 곡)을 처음부터 재생한다. 곡을 고르면 BGM 은 켜진다. */
+    fun play(index: Int? = null, markEnabled: Boolean = true) {
         val target = (index ?: currentIndex).coerceIn(0, BgmTracks.list.lastIndex)
         currentIndex = target
+        if (markEnabled) {
+            enabled = true
+            save()
+        }
         releasePlayer()
         if (shuffle) {
             queue = BgmPlaylist.shuffleOrder(BgmTracks.list.size, target, System.nanoTime())
@@ -89,6 +137,7 @@ class BgmPlayer(private val context: Context) {
         }
     }
 
+    /** 잠깐 멈춤(백그라운드·화면 전환). 켜 둔 설정은 그대로 둔다. */
     fun pause() {
         try {
             player?.pause()
@@ -98,23 +147,27 @@ class BgmPlayer(private val context: Context) {
         playing = false
     }
 
-    /** 재생/일시정지 토글. 멈춰 있으면 이어서 재생한다. */
+    /** 재생/일시정지 토글 — 사용자가 직접 누른 것이므로 온/오프 설정도 함께 바뀐다. */
     fun toggle() {
         if (playing) {
-            pause()
-        } else {
-            val mp = player
-            if (mp != null) {
-                try {
-                    mp.start()
-                    playing = true
-                    return
-                } catch (t: Throwable) {
-                    Log.w(TAG, "BGM 이어 재생 실패 — 처음부터", t)
-                }
-            }
-            play(currentIndex)
+            setOn(false)
+            return
         }
+        if (!enabled) {
+            setOn(true)
+            return
+        }
+        val mp = player
+        if (mp != null) {
+            try {
+                mp.start()
+                playing = true
+                return
+            } catch (t: Throwable) {
+                Log.w(TAG, "BGM 이어 재생 실패 — 처음부터", t)
+            }
+        }
+        play(currentIndex, markEnabled = false)
     }
 
     /** 다음 곡. [auto] 면 한 곡이 끝나서 넘어가는 경우다. */
@@ -128,6 +181,11 @@ class BgmPlayer(private val context: Context) {
             nextShuffled()
         } else {
             (currentIndex + 1) % size
+        }
+        // 곡이 끝나 자동으로 넘어갈 때는 사용자가 끈 상태라면 재생하지 않는다.
+        if (auto && !enabled) {
+            currentIndex = target
+            return
         }
         play(target)
     }
@@ -153,6 +211,7 @@ class BgmPlayer(private val context: Context) {
     /** 셔플 켜고 끄기. 켜면 지금 곡부터 새 순서로 이어진다. */
     fun setShuffleMode(on: Boolean) {
         shuffle = on
+        save()
         if (on) {
             queue = BgmPlaylist.shuffleOrder(BgmTracks.list.size, currentIndex, System.nanoTime())
             queuePos = 0
@@ -178,7 +237,13 @@ class BgmPlayer(private val context: Context) {
         mainHandler.post { next(auto = true) }
     }
 
-    // ------------------------------------------------------------------ 정리
+    // ------------------------------------------------------------------ 저장/정리
+
+    /** 지금 상태를 저장한다(켜짐·곡·셔플). */
+    private fun save() {
+        settings = BgmSettings(enabled = enabled, trackId = track.id, shuffle = shuffle)
+        BgmStore(context).save(settings)
+    }
 
     private fun releasePlayer() {
         val mp = player ?: return
@@ -206,5 +271,30 @@ class BgmPlayer(private val context: Context) {
 
     private companion object {
         const val TAG = "BgmPlayer"
+    }
+}
+
+/**
+ * v0.9.4: BGM 설정 저장소(SharedPreferences 한 칸).
+ *
+ * 설정값 해석은 순수 객체 [BgmSettings] 가 한다 — 여기서는 읽고 쓰기만.
+ */
+class BgmStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun load(): BgmSettings = BgmSettings.decode(prefs.getString(KEY, null))
+
+    fun save(settings: BgmSettings) {
+        prefs.edit().putString(KEY, settings.encode()).apply()
+    }
+
+    fun clear() {
+        prefs.edit().remove(KEY).apply()
+    }
+
+    private companion object {
+        const val PREFS = "highway_dash_bgm"
+        const val KEY = "bgm_settings"
     }
 }

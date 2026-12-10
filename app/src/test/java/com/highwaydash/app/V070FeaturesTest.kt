@@ -150,8 +150,9 @@ class V070FeaturesTest {
     // ---------------------------------------------------------------- BGM
 
     @Test
-    fun `BGM 은 5곡이고 모두 assets 경로를 갖는다`() {
-        assertEquals(5, BgmTracks.list.size)
+    fun `BGM 은 10곡이고 모두 assets 경로를 갖는다`() {
+        // v0.9.4: 5곡 → 10곡(K-POP 걸그룹·하이틴·사이버·시티팝·유로비트 추가)
+        assertEquals(10, BgmTracks.list.size)
         assertEquals(BgmTracks.list.size, BgmTracks.list.map { it.asset }.distinct().size)
         for (t in BgmTracks.list) {
             assertTrue("assets 경로: ${t.asset}", t.asset.startsWith("bgm/") && t.asset.endsWith(".mp3"))

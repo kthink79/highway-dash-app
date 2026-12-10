@@ -640,8 +640,13 @@ private fun passengerShape(bodyStyle: BodyStyle?, kind: TrafficKind?): Passenger
     kind == TrafficKind.POLICE_CAR -> PassengerShape(1.00, 1.48, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
     kind == TrafficKind.SEDAN -> PassengerShape(1.00, 1.44, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
     bodyStyle == BodyStyle.SUV -> PassengerShape(1.16, 1.86, 0.02, 0.20, 0.88, 0.93, false, 0, false, true)
+    bodyStyle == BodyStyle.OFFROAD -> PassengerShape(1.20, 1.96, 0.02, 0.16, 0.90, 0.94, false, 0, false, true)
     bodyStyle == BodyStyle.COUPE -> PassengerShape(0.92, 1.24, 0.08, 0.26, 0.80, 0.86, true, 1, true, false)
+    bodyStyle == BodyStyle.SUPER -> PassengerShape(0.82, 1.08, 0.14, 0.30, 0.74, 0.80, true, 1, true, false)
     bodyStyle == BodyStyle.MUSCLE -> PassengerShape(1.00, 1.30, 0.14, 0.28, 0.78, 0.84, true, 2, true, false)
+    bodyStyle == BodyStyle.CLASSIC -> PassengerShape(1.00, 1.42, 0.10, 0.28, 0.82, 0.88, false, 2, true, false)
+    bodyStyle == BodyStyle.EV_GT -> PassengerShape(0.90, 1.20, 0.10, 0.34, 0.80, 0.86, true, 0, false, false)
+    bodyStyle == BodyStyle.RACER -> PassengerShape(0.72, 0.98, 0.22, 0.44, 0.62, 0.72, false, 1, false, false)
     bodyStyle == BodyStyle.HATCH -> PassengerShape(1.04, 1.52, 0.04, 0.18, 0.86, 0.88, false, 0, false, false)
     else -> PassengerShape(1.00, 1.44, 0.18, 0.30, 0.82, 0.88, false, 0, false, false)
 }
