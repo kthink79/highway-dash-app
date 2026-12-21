@@ -84,7 +84,17 @@ class RouteRepository {
         fetchLock.withLock {
             cache[key]?.let { return@withLock it }
             currentCoroutineContext().ensureActive()
-            val geometries = runCatching { fetchLive(from, to) }.getOrNull()
+            // v0.9.6: 취소(CancellationException)를 삼키면 취소된 요청이 내장 경로
+            // 폴백을 만들어 캐시에 넣어 버려, 다음에 같은 구간을 열어도 실시간
+            // 경로를 다시 시도하지 않았다. 취소는 그대로 전파한다.
+            val geometries = try {
+                fetchLive(from, to)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            currentCoroutineContext().ensureActive()
             val result = if (!geometries.isNullOrEmpty()) {
                 val built = geometries.mapIndexed { idx, g ->
                     TrackBuilder.build(
@@ -142,12 +152,23 @@ class RouteRepository {
         // ---- 실제 차선 수 보강 (OpenStreetMap Overpass, 4초 예산) -----------------
         // OSRM steps에는 lanes 태그가 없으므로, 같은 회랑의 OSM 도로 태그를 한 번만 조회해
         // 모든 대안 코스에 비율로 나눠 넣는다. 실패하면 OSRM 속도 추정값을 그대로 쓴다.
-        val osm = runCatching { fetchLaneTags(base.first()) }.getOrDefault(emptyList())
+        val osm = try {
+            fetchLaneTags(base.first())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
 
         // ---- v0.7.0: 경로 주변 실제 지형(산·숲·해변·호수)과 노면(surface) 태그
         // Overpass 한 번으로 회랑 주변 태그를 모아 3D 배경·비포장 구간에 쓴다.
-        val terrain = runCatching { fetchTerrain(base.first()) }.getOrNull()
-            ?: OsmTerrainData(emptyList(), emptyList())
+        val terrain = try {
+            fetchTerrain(base.first())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: OsmTerrainData(emptyList(), emptyList())
 
         return list
             .sortedBy { it.distanceMeters }
@@ -673,7 +694,7 @@ class RouteRepository {
     private fun Double.round5(): String = NumFmt.fixed(this, 5)
 
     companion object {
-        const val USER_AGENT = "HighwayDash/0.7.0 (Android; kthink79@gmail.com)"
+        const val USER_AGENT = "HighwayDash/0.9.6 (Android; kthink79@gmail.com)"
 
         /** v0.7.0: OSM 지형·노면 조회용 Overpass 서버(전 세계 데이터를 가진 곳). */
         private val OVERPASS_ENDPOINTS = listOf(

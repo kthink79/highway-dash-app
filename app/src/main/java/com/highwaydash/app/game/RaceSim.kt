@@ -241,6 +241,9 @@ class RaceSim(
         const val TRAFFIC_END_KEEP_M = 6.0
         /** 도로 끝에서 새 차를 세우지 않는 여유(m) — 차체 절반 + 앞쪽 공간. */
         const val SPAWN_END_MARGIN_M = 30.0
+
+        /** v0.9.6: 교통 차량 두 대가 닿을 수 있는 최대 종방향 거리(가장 긴 버스 11.5m 기준). */
+        const val MAX_TRAFFIC_HALF_SUM = 11.5 + SEPARATION_MARGIN
     }
 
     private val rnd = Random(seed)
@@ -491,7 +494,7 @@ class RaceSim(
                 lateral = 0.0
                 lateralVel = 0.0
                 speed = 14.0
-                hp = 45.0
+                hp = maxHp * 0.45
                 invuln = 2.0
                 status = RaceStatus.RUNNING
                 event(EventKind.TOW, "긴급 견인 완료 · 페널티 +10초")
@@ -538,6 +541,7 @@ class RaceSim(
                 )
             }
         }
+        val brakeVal = input.brake.coerceIn(0.0, 1.0)
         nitroActive = input.nitro && nitro > 0.001 && speed > 4.0
         if (nitroActive) {
             nitro = max(0.0, nitro - dt * 0.34 * car.nitroDrain)
@@ -545,7 +549,10 @@ class RaceSim(
         }
         // v0.4.0 보조 주행: 반자율(안전거리)·자율주행(곡선 권장속도·목표 차선 앞차)이
         // 이번 프레임의 속도 상한을 낮춘다. 상한에 닿으면 더 밟지 않고, 넘으면 비상 제동한다.
-        var assistCap = vMax
+        // v0.9.6: 보조 상한이 없을 때는 무한대로 둔다. 예전에는 vMax 로 시작해
+        // 니트로 종료·비포장 진입으로 vMax 가 낮아진 순간 아래 비상 제동(26m/s^2)이
+        // 걸려 속도가 뚝 떨어졌다.
+        var assistCap = Double.POSITIVE_INFINITY
         if (adasTimer > 0.0) assistCap = min(assistCap, adasSpeedLimit(grip))
         if (fsdAuto) {
             assistCap = min(assistCap, min(recommendedSpeedForAhead(200.0), fsdSpeedLimit(grip)))
@@ -559,13 +566,18 @@ class RaceSim(
         val tractionFactor = SurfaceDynamics.traction(grip)
         var accel = car.accel * TireMath.accelMul(tire, weatherNow) * tractionFactor *
             (1.0 - (speed / vMax) * (speed / vMax)) *
-            (1.0 - (1.0 - BRAKE_RESIDUAL) * input.brake)
+            (1.0 - (1.0 - BRAKE_RESIDUAL) * brakeVal)
         if (nitroActive) accel += 7.8 * car.nitroBoost
-        if (input.brake > 0.0) accel -= BRAKE_DECEL * grip * input.brake
+        if (brakeVal > 0.0) accel -= BRAKE_DECEL * grip * brakeVal
         accel -= 0.22
         // 보조 상한에 닿아 있으면 가속하지 않는다(밟아서 다시 넘지 않게).
         if (speed >= assistCap && accel > 0.0) accel = 0.0
-        speed = (speed + accel * dt).coerceIn(0.0, vMax)
+        // v0.9.6: 니트로가 끝나거나 비포장에 들어서 vMax 가 갑자기 낮아져도 속도를
+        // 그 자리에서 vMax 로 잘라내지 않는다(순간 감속으로 느껴짐). 위 accel 식의
+        // (1-(v/vMax)^2) 항이 음수가 되어 서서히 끌어내린다.
+        val nextSpeed = speed + accel * dt
+        speed = if (speed <= vMax) nextSpeed.coerceIn(0.0, vMax)
+        else max(vMax, nextSpeed).coerceAtLeast(0.0)
 
         // ---- v0.4.0 반자율·자율주행: 상한을 넘으면 비상 제동으로 끌어내린다
         // (감속도 ADAS_BRAKE 로 v² = 2as 를 만족하므로 앞차와 부딫히지 않는다)
@@ -636,7 +648,7 @@ class RaceSim(
 
         // ---- 교통/아이템
         updateTraffic(dt, oldS)
-        updateItems(dt)
+        updateItems(dt, oldS)
         checkInteractions(oldS)
 
         topSpeed = max(topSpeed, speed)
@@ -646,9 +658,13 @@ class RaceSim(
         }
 
         // ---- v0.5.0 타임 어택 고스트: 일정 간격으로 궤적을 남긴다.
-        if (collectGhost && GhostRecorder.shouldSample(lastGhostT, elapsed)) {
-            lastGhostT = elapsed
-            trajectory.add(GhostSample(elapsed, s, lateral))
+        // v0.9.6: 표본 시간은 페널티를 포함한 totalTime 축으로 남긴다. 예전에는
+        // elapsed 축이라 견인 페널티(+10초)가 있는 베스트 런은 고스트가 결승선에
+        // 기록 시간보다 10초 일찍 도착해 HUD 앞섬/뒤짐과 결승 차이가 어긋났다.
+        val ghostT = elapsed + penaltySeconds
+        if (collectGhost && GhostRecorder.shouldSample(lastGhostT, ghostT)) {
+            lastGhostT = ghostT
+            trajectory.add(GhostSample(ghostT, s, lateral))
         }
 
         if (s >= track.finishS) {
@@ -899,7 +915,11 @@ class RaceSim(
             val gap = abs(o.s - t.s) - (t.kind.lengthM + o.kind.lengthM) / 2.0
             // 바로 앞뒤에 붙은 차가 있으면 횡이동을 멈춘다.
             if (gap < 2.0) return false
-            if (o.s > t.s && gap / max(0.5, t.speed - o.speed) < 0.9) return false
+            // v0.9.6: 앞차뿐 아니라 뒤에서 빠르게 따라붙는 차도 본다. 예전 식은
+            // o.s > t.s 일 때만 검사해, 뒤차가 차선 변경 중인 차를 그대로 밀고
+            // 들어오는 경우를 놓쳤다.
+            val closing = if (o.s > t.s) t.speed - o.speed else o.speed - t.speed
+            if (closing > 0.5 && gap / closing < 0.9) return false
         }
         return true
     }
@@ -973,17 +993,27 @@ class RaceSim(
         repeat(SEPARATION_PASSES) {
             val order = traffic.sortedBy { it.s }
             var moved = false
-            for (i in 0 until order.size - 1) {
+            // v0.9.6: 정렬 순서의 이웃 쌍만 보면, 사이에 다른 차선 차가 끼어 있는
+            // 같은 차로 두 차의 겹침을 놓친다(A·C 같은 차로, B 다른 차선에서 s 순서
+            // A<B<C). 닿을 수 있는 거리 안의 모든 쌍을 검사한다(차량 최대 28대라
+            // O(n^2) 여도 프레임 비용은 무시할 수준).
+            for (i in order.indices) {
                 val rear = order[i]
-                val front = order[i + 1]
-                val halfSum = (rear.kind.lengthM + front.kind.lengthM) / 2.0 + SEPARATION_MARGIN
-                val ds = front.s - rear.s
-                if (ds >= halfSum) continue
-                if (!sameBand(latOf(rear), rear.kind.widthM, latOf(front), front.kind.widthM)) continue
-                rear.s = front.s - halfSum
-                if (rear.speed > front.speed) rear.speed = front.speed
-                separationPushes++
-                moved = true
+                for (j in i + 1 until order.size) {
+                    val front = order[j]
+                    val halfSum = (rear.kind.lengthM + front.kind.lengthM) / 2.0 + SEPARATION_MARGIN
+                    val ds = front.s - rear.s
+                    if (ds >= halfSum) {
+                        // 더 앞의 차는 차체 길이가 최대여도 닿지 않으면 중단.
+                        if (ds >= MAX_TRAFFIC_HALF_SUM) break
+                        continue
+                    }
+                    if (!sameBand(latOf(rear), rear.kind.widthM, latOf(front), front.kind.widthM)) continue
+                    rear.s = front.s - halfSum
+                    if (rear.speed > front.speed) rear.speed = front.speed
+                    separationPushes++
+                    moved = true
+                }
             }
             if (!moved) return
         }
@@ -1215,8 +1245,10 @@ class RaceSim(
 
     // ------------------------------------------------------------------ 아이템
 
-    private fun updateItems(dt: Double) {
-        while (itemCursor < s + 900.0) {
+    private fun updateItems(dt: Double, oldS: Double = s) {
+        // v0.9.6: 결승선 너머에는 아이템을 깔지 않는다(빠져나가는 구간에서 주울 수 없는
+        // 아이템이 보이던 문제).
+        while (itemCursor < min(s + 900.0, track.finishS - 20.0)) {
             val lane = rnd.nextInt(track.laneCountAt(itemCursor).coerceAtLeast(1))
             val lat = lateralOfLane(lane.toDouble(), itemCursor)
             val roll = rnd.nextInt(100)
@@ -1242,7 +1274,12 @@ class RaceSim(
         val it2 = items.iterator()
         while (it2.hasNext()) {
             val item = it2.next()
-            if (abs(item.s - s) < 4.5 && abs(item.lateral - lateral) < 2.0) {
+            // v0.9.6: 연속(swept) 판정 — 프레임 사이 이동 구간(oldS..s)과 아이템
+            // 판정 구간이 겹치면 줍는다. 저프레임(20fps)·고속에서 아이템을 뛰어넘어
+            // 못 줍던 문제를 막는다.
+            val lo = min(oldS, s) - 4.5
+            val hi = max(oldS, s) + 4.5
+            if (item.s in lo..hi && abs(item.lateral - lateral) < 2.0) {
                 applyItemEffect(item.type)
                 it2.remove()
             }
@@ -1337,9 +1374,11 @@ class RaceSim(
      * 앞차 속도 + 남은 여유거리에서 낼 수 있는 속도를 넘지 않게 한다.
      */
     private fun adasSpeedLimit(grip: Double): Double {
-        val ahead = nearestAhead(ADAS_LANE_TOL, 120.0) ?: return car.topSpeedMps
+        val ahead = nearestAhead(ADAS_LANE_TOL, 120.0) ?: return Double.POSITIVE_INFINITY
         val free = (ahead.gap - ADAS_MIN_GAP).coerceAtLeast(0.0)
-        return min(car.topSpeedMps, ahead.speed + sqrt(2.0 * ADAS_BRAKE * grip * free))
+        // v0.9.6: v^2 = v앞^2 + 2a·여유거리. 예전의 v앞 + sqrt(2a·여유)는 앞차가
+        // 빠를수록 상한을 과대평가했다(앞차 30m/s·여유 10m에서 52.8 vs 올바른 37.7).
+        return sqrt(ahead.speed * ahead.speed + 2.0 * ADAS_BRAKE * grip * free)
     }
 
     /** [lane] 차선에서 앞이 트여 있는 거리(m). 옆에 붙은 차가 있으면 0. */
@@ -1396,15 +1435,16 @@ class RaceSim(
 
     /** FSD 목표 차선의 앞차와 곡선 권장 속도에 맞춘 속도 상한. */
     private fun fsdSpeedLimit(grip: Double): Double {
-        val lane = if (fsdLaneTarget.isNaN()) return car.topSpeedMps else fsdLaneTarget
+        val lane = if (fsdLaneTarget.isNaN()) return Double.POSITIVE_INFINITY else fsdLaneTarget
         val latC = track.laneCenterAt(lane, s)
-        var limit = car.topSpeedMps
+        var limit = Double.POSITIVE_INFINITY
         for (t in traffic) {
             if (abs(track.laneCenterAt(t.laneF, t.s) - latC) > 1.8) continue
             val gap = t.s - s - (car.lengthM + t.kind.lengthM) / 2.0
             if (gap <= -1.0 || gap > 140.0) continue
             val free = (gap - FSD_MIN_GAP).coerceAtLeast(0.0)
-            limit = min(limit, t.speed + sqrt(2.0 * 14.0 * grip * free))
+            // v0.9.6: ADAS 와 같은 이유로 v^2 = v앞^2 + 2a·여유거리로 계산한다.
+            limit = min(limit, sqrt(t.speed * t.speed + 2.0 * 14.0 * grip * free))
         }
         return limit
     }
@@ -1427,13 +1467,18 @@ class RaceSim(
     }
 
     fun recommendedSpeedForAhead(lookAheadM: Double = 220.0): Double {
-        var limit = car.topSpeedMps
+        var limit = Double.POSITIVE_INFINITY
         var d = 0.0
         var ss = s
+        // v0.9.6: 곡선까지의 거리만큼 제동 여유를 준다(v^2 = v곡선^2 + 2a·거리).
+        // 예전에는 200m 앞 곡선의 속도를 지금 속도로 강제해 FSD 가 한참 전부터
+        // 답답하게 감속했다.
+        val brake = 10.0 * effectiveGrip
         while (d < lookAheadM && ss < track.length) {
             val k = abs(track.poseAt(ss).curvature)
             if (k > 1e-5) {
-                val v = sqrt(LAT_GRIP * effectiveGrip / k)
+                val vCurve = sqrt(LAT_GRIP * effectiveGrip / k)
+                val v = sqrt(vCurve * vCurve + 2.0 * brake * d)
                 limit = min(limit, v)
             }
             d += 15.0

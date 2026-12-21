@@ -76,6 +76,7 @@ import com.highwaydash.app.route.SavedRoutes
 import com.highwaydash.app.route.Track
 import com.highwaydash.app.ui.theme.Hd
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -143,20 +144,30 @@ fun HighwayDashApp() {
         dailyRecords = store.dailyRecords()
     }
 
-    fun loadCourses(onReady: (() -> Unit)? = null) {
+    // v0.9.6: 코스 로딩 경합 방지. 예전에는 요청을 연달아 보내면 먼저 보낸 느린
+    // 요청이 나중 결과를 덮어쓰고, loading 도 먼저 꺼졌다. 이전 작업을 취소하고,
+    // 출발/도착은 호출 시점 값으로 고정하며, 완료 콜백에는 상태(courseSet)를 다시
+    // 읽지 않고 결과 자체를 넘긴다.
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+
+    fun loadCourses(onReady: ((CourseSet) -> Unit)? = null) {
+        val fromAtCall = from
+        val toAtCall = to
         loading = true
         error = null
         courseSet = null
-        scope.launch {
-            val set = runCatching { repo.findCourses(from, to) }
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val set = runCatching { repo.findCourses(fromAtCall, toAtCall) }
                 .getOrElse { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     error = "경로를 불러오지 못했습니다: ${e.message}"
                     null
                 }
             if (set != null) {
                 courseSet = set
                 selectedId = set.courses.firstOrNull()?.id
-                onReady?.invoke()
+                onReady?.invoke(set)
             }
             loading = false
         }
@@ -301,8 +312,8 @@ fun HighwayDashApp() {
                             weather = target.weather
                             traffic = target.traffic
                             dailyKey = target.dateKey
-                            loadCourses {
-                                val courses = courseSet?.courses.orEmpty()
+                            loadCourses { set ->
+                                val courses = set.courses
                                 if (courses.isEmpty()) {
                                     dailyKey = null
                                     error = "오늘의 챌린지 코스를 만들지 못했습니다. 잠시 후 다시 시도해 주세요."

@@ -152,7 +152,10 @@ fun RaceScreen(
         sceneReady = true
     }
 
-    var steerHold by remember { mutableDoubleStateOf(0.0) }
+    // v0.9.6: 좌/우 버튼을 따로 기억한다. 예전에는 steerHold 하나를 공유해
+    // 양쪽을 동시에 누른 상태에서 한쪽을 떼면 다른 쪽을 누르고 있어도 조향이 0이 됐다.
+    var leftHold by remember { mutableStateOf(false) }
+    var rightHold by remember { mutableStateOf(false) }
     var dragSteer by remember { mutableDoubleStateOf(0.0) }
     var brakeHold by remember { mutableDoubleStateOf(0.0) }
     var nitroHold by remember { mutableStateOf(false) }
@@ -177,8 +180,17 @@ fun RaceScreen(
                 last = now
                 if (dt > 0.05) dt = 0.05
                 if (!paused && !finished && (sceneReady || glFailed)) {
-                    val steer = (steerHold + dragSteer).coerceIn(-1.0, 1.0)
-                    sim.step(dt, Input(steer = steer, brake = brakeHold, nitro = nitroHold))
+                    val buttonSteer = (if (rightHold) 1.0 else 0.0) -
+                        (if (leftHold) 1.0 else 0.0)
+                    val steer = (buttonSteer + dragSteer).coerceIn(-1.0, 1.0)
+                    // v0.9.6: 프레임이 길어지면(저프레임·일시 멈춤 복귀) 1/60초 단위로
+                    // 나눠 시뮬레이션한다. 한 번에 0.05초를 밀면 고속에서 5m씩 점프해
+                    // 충돌·아이템·차선 변경 판정이 프레임률에 따라 달라졌다.
+                    val steps = kotlin.math.ceil(dt / (1.0 / 60.0)).toInt().coerceIn(1, 3)
+                    val subDt = dt / steps
+                    repeat(steps) {
+                        sim.step(subDt, Input(steer = steer, brake = brakeHold, nitro = nitroHold))
+                    }
                 }
                 // v0.8.0: 이번 프레임 속도를 바로 계기판에 올린다(가감속이 즉시 보인다).
                 if (HudCadence.shouldSampleSpeed(frame) && speedo.sample(sim.speed) &&
@@ -188,7 +200,8 @@ fun RaceScreen(
                 }
                 frame++
                 // v0.5.0 고스트(베스트 런) 위치: 지난 최고 기록의 시간대별 위치를 그대로 따라간다.
-                val ghostPose = ghost?.poseAt(sim.elapsed)
+                // v0.9.6: 고스트 표본은 페널티 포함 totalTime 축이다.
+                val ghostPose = ghost?.poseAt(sim.totalTime)
                 // OpenGL 렌더러에 이번 프레임 상태를 넘긴다(불변 스냅샷).
                 glView?.pushState(
                     GlFrameState(
@@ -277,7 +290,7 @@ fun RaceScreen(
             // GL을 쓸 수 없는 기기: 기존 Compose 캔버스 렌더러로 그대로 플레이
             Canvas(Modifier.fillMaxSize().background(Hd.Bg)) {
                 frame
-                val ghostPose = ghost?.poseAt(sim.elapsed)
+                val ghostPose = ghost?.poseAt(sim.totalTime)
                 drawRaceScene(
                     sim, sim.elapsed, textMeasurer,
                     ghostS = ghostPose?.s,
@@ -415,7 +428,7 @@ fun RaceScreen(
             // ---- 한 줄 요약 배지 (날씨 · 차선 · 노면 · 야간 · 돌발 · 고스트 · 보조)
             Spacer(Modifier.height(7.dp))
             val hazardNow = sim.hazardNow
-            val ghostDelta = ghost?.deltaAt(sim.elapsed, sim.s)
+            val ghostDelta = ghost?.deltaAt(sim.totalTime, sim.s)
             val chips = RaceHud.chips(
                 weatherIcon = sim.weatherNow.icon,
                 weatherLabel = sim.weatherNow.label,
@@ -651,7 +664,7 @@ fun RaceScreen(
                 Modifier.fillMaxWidth().height(84.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HoldButton("◀", "좌", Hd.Cyan, Modifier.weight(1f)) { steerHold = if (it) -1.0 else 0.0 }
+                HoldButton("◀", "좌", Hd.Cyan, Modifier.weight(1f)) { leftHold = it }
                 HoldButton("제동", "BRAKE", Hd.Red, Modifier.width(74.dp)) { brakeHold = if (it) 1.0 else 0.0 }
                 HoldButton(
                     "니트로",
@@ -659,7 +672,7 @@ fun RaceScreen(
                     if (sim.nitro > 0.05) Hd.Violet else Hd.Muted,
                     Modifier.width(78.dp),
                 ) { nitroHold = it }
-                HoldButton("▶", "우", Hd.Cyan, Modifier.weight(1f)) { steerHold = if (it) 1.0 else 0.0 }
+                HoldButton("▶", "우", Hd.Cyan, Modifier.weight(1f)) { rightHold = it }
             }
         }
 

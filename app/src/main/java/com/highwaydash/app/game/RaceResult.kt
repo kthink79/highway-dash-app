@@ -49,17 +49,36 @@ data class RaceResult(
 object ResultCalculator {
     private const val PAR_GRIP = 18.0
 
-    /** 이상적인 주행(곡률 한계까지 가속)으로 달렸을 때의 기준 시간. */
-    fun parSeconds(track: Track, car: CarSpec, weather: WeatherType): Double {
-        val grip = PAR_GRIP * weather.grip
+    /**
+     * 이상적인 주행(곡률 한계까지 가속)으로 달렸을 때의 기준 시간.
+     *
+     * v0.9.6: (1) 결승선 너머 빠져나가는 구간(runout)은 기준 시간에서 뺀다.
+     * (2) 차량 핸들링·그립, 타이어, 드라이버 패시브를 반영한다(예전에는 날씨만
+     * 봐서 스노우 타이어를 끼면 등급이 공짜로 쉬워졌다). (3) 비포장 구간의
+     * 최고속도·그립 저하를 반영한다(예전에는 모래길 코스에서 S/A 가 사실상
+     * 불가능했다).
+     */
+    fun parSeconds(
+        track: Track,
+        car: CarSpec,
+        weather: WeatherType,
+        tire: TireType = TireType.ALL_SEASON,
+        driver: DriverSpec = DriverRoster.NONE,
+    ): Double {
+        val baseGrip = PAR_GRIP * TireMath.weatherGrip(tire, weather) *
+            car.handling * car.grip * (1.0 + driver.gripBonusFor(weather))
         val vmax = car.topSpeedMps * 0.95
         var t = 0.0
         for (i in 1 until track.points.size) {
-            val ds = track.points[i].s - track.points[i - 1].s
+            val from = track.points[i - 1].s
+            if (from >= track.finishS) break
+            val ds = min(track.points[i].s, track.finishS) - from
             if (ds <= 0.0) continue
+            val surface = track.surfaceAt(from)
+            val grip = baseGrip * surface.grip
             val k = abs(track.points[i].curvature)
             val vCurve = if (k > 1e-5) sqrt(grip / k) else 1e9
-            val v = min(vmax, max(13.0, vCurve))
+            val v = min(vmax * surface.speedFactor, max(13.0, vCurve))
             t += ds / v
         }
         return t
@@ -95,7 +114,7 @@ object ResultCalculator {
         dailyKey: String? = null,
     ): RaceResult {
         val track = sim.track
-        val par = parSeconds(track, sim.car, sim.weather)
+        val par = parSeconds(track, sim.car, sim.weather, sim.tire, sim.driver)
         val time = sim.totalTime
         // v0.9.0: 평균 속도는 결승선까지의 거리로 계산한다(결승선 이후 빠져나간 거리는 뺀다).
         val racedS = min(sim.s, track.finishS)

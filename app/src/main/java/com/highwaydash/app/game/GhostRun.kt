@@ -61,6 +61,22 @@ data class GhostRun(
         if (samples.isEmpty()) return null
         if (s <= samples.first().s) return samples.first().t
         if (s > samples.last().s) return null
+        // v0.9.6: 견인으로 s 가 뒤로 점프한 궤적은 s 가 단조가 아니라 이진 탐색이
+        // 어긋난다. 그 경우 같은 지점을 '마지막으로' 지난 시각을 선형 탐색으로 찾는다
+        // (다시 달려 통과한 시각이 총기록과 비교할 올바른 기준이다).
+        if (!monotonicS) {
+            var found: Double? = null
+            for (i in 0 until samples.size - 1) {
+                val a = samples[i]
+                val b = samples[i + 1]
+                if (s in minOf(a.s, b.s)..maxOf(a.s, b.s)) {
+                    val span = b.s - a.s
+                    val f = if (abs(span) <= 1e-9) 0.0 else ((s - a.s) / span).coerceIn(0.0, 1.0)
+                    found = a.t + (b.t - a.t) * f
+                }
+            }
+            return found
+        }
         val i = indexBeforeS(s)
         val a = samples[i]
         val b = samples[i + 1]
@@ -68,6 +84,10 @@ data class GhostRun(
         val f = if (span <= 1e-9) 0.0 else ((s - a.s) / span).coerceIn(0.0, 1.0)
         return a.t + (b.t - a.t) * f
     }
+
+    /** 표본 거리 s 가 단조 증가하는지(견인 점프가 있으면 false). */
+    private val monotonicS: Boolean =
+        samples.zipWithNext().all { (a, b) -> b.s >= a.s - 1e-9 }
 
     /**
      * 같은 진행 거리에서 내 시간과 고스트 시간의 차이(초).
